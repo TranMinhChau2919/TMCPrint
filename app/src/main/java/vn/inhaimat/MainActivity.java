@@ -3,7 +3,6 @@ package vn.inhaimat;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -11,14 +10,17 @@ import android.os.Looper;
 import android.print.PrintAttributes;
 import android.print.PrintJob;
 import android.print.PrintManager;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -32,47 +34,83 @@ import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 public class MainActivity extends AppCompatActivity {
     private static final int PICK_PDF = 1;
     private static final int PICK_IMAGES = 2;
+    private static final int PICK_MORE = 3;
+    private static final int SAVE_PDF = 4;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
-    private SharedPreferences prefs;
+    private Profiles profiles;
     private DocLoader.Doc doc;
     private Job waitingFlip; // đang chờ người dùng lật giấy
+    private Job saveJob;     // đang chờ chọn nơi lưu
+    private boolean saving;
     private AlertDialog dialog;
 
     private TextView fileName, fileInfo, summary;
     private ImageView thumb;
-    private Button print, printBack;
+    private Button print, printBack, save, resume, printer, addFiles;
     private RadioGroup mode, binding;
     private MaterialButtonToggleGroup nup;
     private EditText range;
-    private CompoundButton margin, reverse, rotate;
+    private CompoundButton margin, newSheet, gutter, numbers, gray, saveInk, reverse, rotate;
 
     /** Cài đặt được chốt lúc bấm In, để lượt mặt sau luôn khớp lượt mặt trước. */
     private static final class Job {
-        DocLoader.Doc doc;
-        int nUp;
-        boolean margins;
+        Layout layout;
+        int pages;
+        int duplex = PrintAttributes.DUPLEX_MODE_NONE;
+        boolean reversed;
+        List<PrintPlan.Side> sides; // mọi mặt theo thứ tự đọc
         List<PrintPlan.Side> fronts;
         List<PrintPlan.Side> backs;
         boolean test;
+
+        /** Cùng cài đặt, chỉ khác những mặt cần in. */
+        Job with(List<PrintPlan.Side> newFronts, List<PrintPlan.Side> newBacks) {
+            Job j = new Job();
+            j.layout = layout;
+            j.pages = pages;
+            j.reversed = reversed;
+            j.sides = sides;
+            j.fronts = newFronts;
+            j.backs = newBacks;
+            return j;
+        }
     }
 
     /** Giữ lại khi màn hình được tạo lại, ví dụ lúc đổi sáng/tối. */
     private static final class Kept {
         DocLoader.Doc doc;
         Job waitingFlip;
+        Job saveJob;
     }
 
     private interface Next { void run(); }
+
+    /** TextWatcher chỉ quan tâm nội dung sau khi gõ. */
+    private static final class AfterText implements TextWatcher {
+        private final Consumer<String> then;
+
+        AfterText(Consumer<String> then) {
+            this.then = then;
+        }
+
+        @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+        @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+        @Override public void afterTextChanged(Editable e) { then.accept(e.toString()); }
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -81,7 +119,7 @@ public class MainActivity extends AppCompatActivity {
         getWindow().setStatusBarColor(surface);
         getWindow().setNavigationBarColor(surface);
         setContentView(R.layout.main);
-        prefs = getSharedPreferences("printer", MODE_PRIVATE);
+        profiles = new Profiles(getSharedPreferences("printer", MODE_PRIVATE));
 
         fileName = findViewById(R.id.fileName);
         fileInfo = findViewById(R.id.fileInfo);
@@ -89,39 +127,57 @@ public class MainActivity extends AppCompatActivity {
         thumb = findViewById(R.id.thumb);
         print = findViewById(R.id.print);
         printBack = findViewById(R.id.printBack);
+        save = findViewById(R.id.save);
+        resume = findViewById(R.id.resume);
+        printer = findViewById(R.id.printer);
+        addFiles = findViewById(R.id.addFiles);
         mode = findViewById(R.id.mode);
         nup = findViewById(R.id.nup);
         binding = findViewById(R.id.binding);
         range = findViewById(R.id.range);
         margin = findViewById(R.id.margin);
+        newSheet = findViewById(R.id.newSheet);
+        gutter = findViewById(R.id.gutter);
+        numbers = findViewById(R.id.numbers);
+        gray = findViewById(R.id.gray);
+        saveInk = findViewById(R.id.saveInk);
         reverse = findViewById(R.id.reverse);
         rotate = findViewById(R.id.rotate);
 
-        reverse.setChecked(prefs.getBoolean("reverse", false));
-        rotate.setChecked(prefs.getBoolean("rotate", false));
-        reverse.setOnCheckedChangeListener((v, on) -> prefs.edit().putBoolean("reverse", on).apply());
-        rotate.setOnCheckedChangeListener((v, on) -> prefs.edit().putBoolean("rotate", on).apply());
+        reverse.setSaveEnabled(false);
+        rotate.setSaveEnabled(false);
+        showPrinter();
+        reverse.setOnCheckedChangeListener((v, on) -> {
+            profiles.now().reverse = on;
+            profiles.save();
+        });
+        rotate.setOnCheckedChangeListener((v, on) -> {
+            profiles.now().rotate = on;
+            profiles.save();
+        });
 
         findViewById(R.id.pickPdf).setOnClickListener(v -> pick("application/pdf", PICK_PDF));
         findViewById(R.id.pickImages).setOnClickListener(v -> pick("image/*", PICK_IMAGES));
-        findViewById(R.id.calibrate).setOnClickListener(v -> startTest());
-        findViewById(R.id.printers).setOnClickListener(v -> openPrintSettings());
+        addFiles.setOnClickListener(v -> pick("*/*", PICK_MORE));
         print.setOnClickListener(v -> startPrint(false));
         printBack.setOnClickListener(v -> startPrint(true));
+        save.setOnClickListener(v -> startSave());
+        resume.setOnClickListener(v -> askResume());
+        printer.setOnClickListener(v -> choosePrinter());
+        findViewById(R.id.calibrate).setOnClickListener(v -> startTest());
+        findViewById(R.id.printers).setOnClickListener(v -> openPrintSettings());
 
         mode.setOnCheckedChangeListener((g, id) -> refresh());
         nup.addOnButtonCheckedListener((g, id, on) -> refresh());
-        range.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable e) { refresh(); }
-        });
+        newSheet.setOnCheckedChangeListener((v, on) -> refresh());
+        range.addTextChangedListener(new AfterText(t -> refresh()));
 
         setUpTheme();
 
         Object last = getLastCustomNonConfigurationInstance();
         if (last instanceof Kept) {
             Kept kept = (Kept) last;
+            saveJob = kept.saveJob;
             if (kept.doc != null) showDoc(kept.doc);
             if (kept.waitingFlip != null) askFlip(kept.waitingFlip);
         }
@@ -152,7 +208,15 @@ public class MainActivity extends AppCompatActivity {
         Kept k = new Kept();
         k.doc = doc;
         k.waitingFlip = waitingFlip;
+        k.saveJob = saveJob;
         return k;
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (dialog != null) dialog.dismiss();
+        worker.shutdown();
+        super.onDestroy();
     }
 
     private void setUpTheme() {
@@ -172,24 +236,14 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void show(AlertDialog.Builder b) {
-        dialog = b.show();
-    }
-
-    @Override
-    protected void onDestroy() {
-        if (dialog != null) dialog.dismiss();
-        worker.shutdown();
-        super.onDestroy();
-    }
-
     // ---- Chọn tài liệu ----
 
     private void pick(String type, int code) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(type)
-                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, code == PICK_IMAGES);
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        if (code == PICK_MORE) i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/pdf", "image/*"});
         try {
             startActivityForResult(i, code);
         } catch (ActivityNotFoundException e) {
@@ -201,6 +255,10 @@ public class MainActivity extends AppCompatActivity {
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (result != RESULT_OK || data == null) return;
+        if (request == SAVE_PDF) {
+            writePdf(data.getData());
+            return;
+        }
         List<Uri> uris = new ArrayList<>();
         ClipData clip = data.getClipData();
         if (clip != null) {
@@ -208,7 +266,7 @@ public class MainActivity extends AppCompatActivity {
         } else if (data.getData() != null) {
             uris.add(data.getData());
         }
-        load(uris);
+        load(uris, request == PICK_MORE);
     }
 
     @SuppressWarnings("deprecation")
@@ -230,27 +288,28 @@ public class MainActivity extends AppCompatActivity {
             default:
                 break;
         }
-        load(uris);
+        load(uris, false);
     }
 
-    private void load(List<Uri> uris) {
+    private void load(List<Uri> uris, boolean append) {
         if (uris.isEmpty()) return;
+        DocLoader.Doc before = append ? doc : null;
         fileInfo.setText("Đang mở…");
-        print.setEnabled(false);
-        printBack.setEnabled(false);
+        enableActions(false);
         worker.execute(() -> {
             try {
-                DocLoader.Doc d = DocLoader.load(this, uris);
+                DocLoader.Doc d = DocLoader.load(this, before, uris);
                 main.post(() -> {
                     showDoc(d);
-                    if (range.length() > 0) range.setText("");
+                    if (!append && range.length() > 0) range.setText("");
                     refresh();
                 });
             } catch (Exception | OutOfMemoryError e) {
                 main.post(() -> {
-                    fileInfo.setText(doc == null ? "Chưa mở được tài liệu nào." : doc.pageCount + " trang");
+                    if (doc == null) fileInfo.setText("Chưa mở được tài liệu nào.");
+                    else showDoc(doc);
                     refresh();
-                    if (!isFinishing()) message("Không mở được file", String.valueOf(e.getMessage()));
+                    message("Không mở được file", String.valueOf(e.getMessage()));
                 });
             }
         });
@@ -258,81 +317,135 @@ public class MainActivity extends AppCompatActivity {
 
     private void showDoc(DocLoader.Doc d) {
         doc = d;
-        fileName.setText(d.name);
-        fileInfo.setText(d.pageCount + " trang");
+        fileName.setText(d.name());
+        StringBuilder info = new StringBuilder().append(d.pageCount).append(" trang");
+        if (d.parts.size() > 1) {
+            for (int i = 0; i < d.parts.size(); i++) {
+                DocLoader.Part p = d.parts.get(i);
+                int first = d.starts()[i] + 1;
+                info.append("\n").append(p.name).append(": trang ").append(first);
+                if (p.pageCount > 1) info.append("-").append(first + p.pageCount - 1);
+            }
+        }
+        fileInfo.setText(info);
         thumb.setImageBitmap(d.thumb);
         thumb.setVisibility(View.VISIBLE);
+        addFiles.setVisibility(View.VISIBLE);
     }
 
     // ---- Tuỳ chọn ----
 
     private int nUp() {
         int id = nup.getCheckedButtonId();
-        return id == R.id.nup2 ? 2 : id == R.id.nup4 ? 4 : 1;
+        return id == R.id.nup2 || id == R.id.nupBook ? 2 : id == R.id.nup4 ? 4 : 1;
+    }
+
+    private boolean booklet() {
+        return nup.getCheckedButtonId() == R.id.nupBook;
     }
 
     private boolean is(int modeId) {
         return mode.getCheckedRadioButtonId() == modeId;
     }
 
+    private static void visible(View v, boolean on) {
+        v.setVisibility(on ? View.VISIBLE : View.GONE);
+    }
+
+    private void enableActions(boolean on) {
+        print.setEnabled(on);
+        printBack.setEnabled(on);
+        resume.setEnabled(on);
+        save.setEnabled(on && !saving);
+    }
+
     private void refresh() {
         boolean manual = is(R.id.modeManual);
+        boolean book = booklet();
         print.setText(manual ? "In mặt trước" : "In");
-        printBack.setVisibility(manual ? View.VISIBLE : View.GONE);
+        visible(printBack, manual);
+        visible(findViewById(R.id.bookHint), book);
+        visible(findViewById(R.id.bindingTitle), !book);
+        visible(binding, !book);
+        visible(gutter, !book);
+        visible(newSheet, !book && doc != null && doc.parts.size() > 1);
         boolean ok = false;
         if (doc == null) {
             summary.setText("Chọn tài liệu để bắt đầu.");
         } else {
             try {
-                int pages = PrintPlan.parseRange(range.getText().toString(), doc.pageCount).size();
-                int sides = (pages + nUp() - 1) / nUp();
-                int sheets = is(R.id.modeSingle) ? sides : (sides + 1) / 2;
-                summary.setText(pages + " trang, dùng " + sheets + " tờ giấy.");
+                Job j = buildJob();
+                summary.setText(j.pages + " trang, dùng " + sheets(j) + " tờ giấy.");
                 ok = true;
             } catch (IllegalArgumentException e) {
                 summary.setText(e.getMessage());
             }
         }
-        print.setEnabled(ok);
-        printBack.setEnabled(ok);
+        enableActions(ok);
+    }
+
+    private int sheets(Job j) {
+        return is(R.id.modeSingle) ? j.sides.size() : j.fronts.size();
+    }
+
+    /** Chốt mọi cài đặt trên màn hình thành một lượt in. */
+    private Job buildJob() {
+        boolean book = booklet();
+        boolean single = is(R.id.modeSingle);
+        if (book && single) throw new IllegalArgumentException("Sách nhỏ cần in 2 mặt. Hãy đổi kiểu in.");
+        List<Integer> pages = PrintPlan.parseRange(range.getText().toString(), doc.pageCount);
+
+        Layout l = new Layout();
+        l.doc = doc;
+        l.nUp = nUp();
+        l.viewLandscape = PrintPlan.viewLandscape(doc.landscape, l.nUp);
+        // Sách nhỏ gập ngang giữa tờ giấy đứng nên luôn lật theo cạnh ngắn.
+        l.longEdge = !book && PrintPlan.longEdge(
+                binding.getCheckedRadioButtonId() == R.id.bindBook, doc.landscape, l.nUp);
+        l.margins = margin.isChecked();
+        l.gutter = !book && gutter.isChecked();
+        l.numbers = numbers.isChecked();
+        l.gray = gray.isChecked();
+        l.saveInk = saveInk.isChecked();
+
+        Job j = new Job();
+        j.layout = l;
+        j.pages = pages.size();
+        j.sides = book ? PrintPlan.booklet(pages)
+                : PrintPlan.sides(pages, doc.starts(), l.nUp, newSheet.isChecked(), !single);
+        if (is(R.id.modeAuto)) {
+            j.duplex = l.longEdge ? PrintAttributes.DUPLEX_MODE_LONG_EDGE : PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
+        }
+        j.reversed = profiles.now().reverse;
+        j.fronts = PrintPlan.fronts(j.sides);
+        // Lật theo cạnh ngắn thì mặt sau ngược đầu so với cạnh dài.
+        j.backs = PrintPlan.backs(j.sides, j.reversed, profiles.now().rotate == l.longEdge);
+        return j;
+    }
+
+    /** null nếu chưa có tài liệu hoặc cài đặt chưa hợp lệ. */
+    private Job jobOrToast() {
+        if (doc == null) return null;
+        try {
+            return buildJob();
+        } catch (IllegalArgumentException e) {
+            toast(e.getMessage());
+            return null;
+        }
     }
 
     // ---- In ----
 
     private void startPrint(boolean backOnly) {
-        if (doc == null) return;
-        int n = nUp();
-        List<PrintPlan.Side> sides;
-        try {
-            sides = PrintPlan.sides(PrintPlan.parseRange(range.getText().toString(), doc.pageCount), n);
-        } catch (IllegalArgumentException e) {
-            toast(e.getMessage());
-            return;
-        }
-        boolean longEdge = PrintPlan.longEdge(
-                binding.getCheckedRadioButtonId() == R.id.bindBook, doc.landscape, n);
-
-        Job j = new Job();
-        j.doc = doc;
-        j.nUp = n;
-        j.margins = margin.isChecked();
-
-        if (!is(R.id.modeManual)) {
-            int duplex = is(R.id.modeSingle) ? PrintAttributes.DUPLEX_MODE_NONE
-                    : longEdge ? PrintAttributes.DUPLEX_MODE_LONG_EDGE
-                    : PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
-            send(j, sides, duplex, j.doc.name, () -> {});
-            return;
-        }
-        j.fronts = PrintPlan.fronts(sides);
-        // Lật theo cạnh ngắn thì mặt sau ngược đầu so với cạnh dài.
-        j.backs = PrintPlan.backs(sides, reverse.isChecked(), rotate.isChecked() == longEdge);
-        if (backOnly) printBacks(j);
-        else printFronts(j, sides.size() > 1);
+        Job j = jobOrToast();
+        if (j == null) return;
+        if (!is(R.id.modeManual)) send(j, j.sides, j.layout.doc.name(), () -> {});
+        else if (backOnly) printBacks(j);
+        else printFronts(j, j.sides.size() > 1);
     }
 
     private void printFronts(Job j, boolean hasBack) {
-        send(j, j.fronts, PrintAttributes.DUPLEX_MODE_NONE, j.doc.name + " - mặt trước", () -> {
+        send(j, j.fronts, j.layout.doc.name() + " - mặt trước", () -> {
             if (hasBack) askFlip(j);
         });
     }
@@ -341,8 +454,8 @@ public class MainActivity extends AppCompatActivity {
         waitingFlip = j;
         show(new MaterialAlertDialogBuilder(this)
                 .setTitle("Lật giấy")
-                .setMessage("1. Chờ máy in xong cả " + j.fronts.size() + " tờ mặt trước.\n\n"
-                        + "2. Lấy nguyên chồng giấy ra, giữ đúng thứ tự.\n\n"
+                .setMessage("1. Chờ máy in xong mặt trước.\n\n"
+                        + "2. Lấy đủ " + j.backs.size() + " tờ ra, giữ đúng thứ tự.\n\n"
                         + "3. Đặt lại vào khay sao cho mặt trắng được in"
                         + (j.test ? ". Nhớ cách đặt này để lần sau làm y hệt." : ", giống cách bạn đặt lúc in thử.")
                         + "\n\n4. Bấm In mặt sau và chọn cùng máy in, khổ giấy, số bản.")
@@ -359,12 +472,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void printBacks(Job j) {
-        send(j, j.backs, PrintAttributes.DUPLEX_MODE_NONE, j.doc.name + " - mặt sau", () -> {
+        send(j, j.backs, j.layout.doc.name() + " - mặt sau", () -> {
             if (j.test) askNumbers();
         });
     }
 
-    private void send(Job j, List<PrintPlan.Side> sides, int duplex, String title, Next next) {
+    private void send(Job j, List<PrintPlan.Side> sides, String title, Next next) {
         PrintManager pm = getSystemService(PrintManager.class);
         if (pm == null) {
             message("Không in được", "Điện thoại này không hỗ trợ in.");
@@ -372,10 +485,11 @@ public class MainActivity extends AppCompatActivity {
         }
         PrintAttributes attrs = new PrintAttributes.Builder()
                 .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
-                .setDuplexMode(duplex)
+                .setColorMode(j.layout.gray ? PrintAttributes.COLOR_MODE_MONOCHROME : PrintAttributes.COLOR_MODE_COLOR)
+                .setDuplexMode(j.duplex)
                 .build();
         PrintJob[] job = new PrintJob[1];
-        SidesAdapter adapter = new SidesAdapter(j.doc.file, title, sides, j.nUp, j.doc.landscape, j.margins,
+        SidesAdapter adapter = new SidesAdapter(j.layout, title, sides,
                 // Chờ một chút để hệ thống cập nhật trạng thái huỷ.
                 () -> main.postDelayed(() -> {
                     if (isFinishing() || isDestroyed()) return;
@@ -389,6 +503,161 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    // ---- Kẹt giấy ----
+
+    /** In tiếp từ một tờ, hoặc chỉ in lại tờ hỏng. */
+    private void askResume() {
+        Job j = jobOrToast();
+        if (j == null) return;
+        int perSheet = is(R.id.modeSingle) ? 1 : 2;
+        int count = sheets(j);
+
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setHint("Tờ số (1-" + count + ")");
+        TextView info = new TextView(this);
+        info.setText("Nhập số tờ để xem tờ đó gồm trang nào.");
+        input.addTextChangedListener(new AfterText(t -> {
+            int k = parse(t);
+            if (k < 1 || k > count) {
+                info.setText("Nhập từ 1 đến " + count + ".");
+                return;
+            }
+            int i = (k - 1) * perSheet;
+            String s = "Mặt trước: " + PrintPlan.describe(j.sides.get(i));
+            if (perSheet == 2) {
+                s += "\nMặt sau: " + (i + 1 < j.sides.size() ? PrintPlan.describe(j.sides.get(i + 1)) : "trắng");
+            }
+            info.setText(s);
+        }));
+
+        MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this)
+                .setTitle("In tiếp sau khi kẹt giấy")
+                .setView(padded(input, info));
+        if (is(R.id.modeManual)) {
+            b.setMessage("Giữ nguyên các cài đặt như lúc in. Nếu một tờ bị hỏng ở lượt mặt sau, "
+                    + "in lại riêng tờ đó trước rồi mới in tiếp mặt sau từ tờ kế.");
+            b.setPositiveButton("Mặt trước từ tờ này", (d, w) -> {
+                int k = sheetNumber(input, count);
+                // Mặt sau vẫn in đủ cả chồng.
+                if (k > 0) printFronts(j.with(j.fronts.subList(k - 1, count), j.backs), j.sides.size() > 1);
+            });
+            b.setNegativeButton("Mặt sau từ tờ này", (d, w) -> {
+                int k = sheetNumber(input, count);
+                if (k > 0) printBacks(j.with(j.fronts, PrintPlan.backsFrom(j.backs, k, j.reversed)));
+            });
+            b.setNeutralButton("Chỉ in lại tờ này", (d, w) -> {
+                int k = sheetNumber(input, count);
+                if (k > 0) {
+                    printFronts(j.with(Collections.singletonList(j.fronts.get(k - 1)),
+                            Collections.singletonList(j.backs.get(j.reversed ? count - k : k - 1))), true);
+                }
+            });
+        } else {
+            b.setPositiveButton("In từ tờ này", (d, w) -> {
+                int k = sheetNumber(input, count);
+                if (k > 0) {
+                    send(j, j.sides.subList((k - 1) * perSheet, j.sides.size()), j.layout.doc.name(), () -> {});
+                }
+            });
+            b.setNegativeButton("Huỷ", null);
+        }
+        show(b);
+    }
+
+    private static int parse(String s) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private int sheetNumber(EditText input, int count) {
+        int k = parse(input.getText().toString());
+        if (k >= 1 && k <= count) return k;
+        toast("Số tờ phải từ 1 đến " + count);
+        return 0;
+    }
+
+    // ---- Lưu PDF ----
+
+    private void startSave() {
+        Job j = jobOrToast();
+        if (j == null) return;
+        if (!is(R.id.modeManual) || j.sides.size() < 2) {
+            chooseWhere(j, "");
+            return;
+        }
+        // File mặt trước / mặt sau để mang ra máy khác in thủ công.
+        String[] items = {"Đủ các mặt, theo thứ tự đọc", "Chỉ mặt trước", "Chỉ mặt sau (theo căn chỉnh máy in)"};
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle("Lưu PDF")
+                .setItems(items, (d, w) -> {
+                    if (w == 1) j.sides = j.fronts;
+                    if (w == 2) j.sides = j.backs;
+                    if (w > 0) j.pages = -1; // không phải toàn bộ tài liệu
+                    chooseWhere(j, w == 1 ? " - mat truoc" : w == 2 ? " - mat sau" : "");
+                }));
+    }
+
+    private void chooseWhere(Job j, String suffix) {
+        saveJob = j;
+        String base = j.layout.doc.name()
+                .replaceAll("(?i)\\.(pdf|jpe?g|png|webp|heic)\\b", "")
+                .replaceAll("[\\\\/:*?\"<>|]", "_");
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/pdf")
+                .putExtra(Intent.EXTRA_TITLE, base + (suffix.isEmpty() ? " - TMCPrint" : suffix) + ".pdf");
+        try {
+            startActivityForResult(i, SAVE_PDF);
+        } catch (ActivityNotFoundException e) {
+            toast("Máy không có trình lưu file");
+        }
+    }
+
+    private void writePdf(Uri uri) {
+        Job j = saveJob;
+        saveJob = null;
+        if (uri == null) return;
+        if (j == null) {
+            toast("Hãy bấm Lưu PDF lại");
+            return;
+        }
+        saving = true;
+        save.setEnabled(false);
+        save.setText("Đang lưu…");
+        worker.execute(() -> {
+            String error = null;
+            try {
+                OutputStream out = getContentResolver().openOutputStream(uri, "w");
+                if (out == null) throw new IOException("không ghi được vào nơi này");
+                if (PdfSaver.unchanged(j.layout, j.pages)) {
+                    PdfSaver.copyOriginal(j.layout, out);
+                } else {
+                    PdfSaver.save(j.layout, j.sides, out, n ->
+                            main.post(() -> save.setText("Đang lưu " + n + "/" + j.sides.size())));
+                }
+            } catch (Exception | OutOfMemoryError e) {
+                error = String.valueOf(e.getMessage());
+                try {
+                    DocumentsContract.deleteDocument(getContentResolver(), uri); // bỏ file dở dang
+                } catch (Exception ignored) {
+                    // Nơi lưu không cho xoá.
+                }
+            }
+            String failed = error;
+            main.post(() -> {
+                saving = false;
+                save.setText("Lưu PDF");
+                if (failed == null) toast("Đã lưu PDF");
+                else message("Không lưu được PDF", failed);
+                if (!isDestroyed()) refresh();
+            });
+        });
+    }
+
     // ---- In thử để căn chỉnh ----
 
     private void startTest() {
@@ -396,14 +665,14 @@ public class MainActivity extends AppCompatActivity {
             try {
                 DocLoader.Doc d = DocLoader.testDoc(this);
                 main.post(() -> {
-                    List<PrintPlan.Side> sides = PrintPlan.sides(PrintPlan.parseRange("", 4), 1);
                     Job j = new Job();
-                    j.doc = d;
-                    j.nUp = 1;
-                    j.margins = true;
+                    j.layout = new Layout();
+                    j.layout.doc = d;
+                    j.layout.margins = true;
                     j.test = true;
-                    j.fronts = PrintPlan.fronts(sides);
-                    j.backs = PrintPlan.backs(sides, reverse.isChecked(), rotate.isChecked());
+                    j.sides = PrintPlan.sides(PrintPlan.parseRange("", 4), d.starts(), 1, false, true);
+                    j.fronts = PrintPlan.fronts(j.sides);
+                    j.backs = PrintPlan.backs(j.sides, profiles.now().reverse, profiles.now().rotate);
                     printFronts(j, true);
                 });
             } catch (Exception e) {
@@ -427,18 +696,63 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void askDirection() {
+        String saved = "Đã lưu cho " + profiles.now().name;
         show(new MaterialAlertDialogBuilder(this)
                 .setTitle("Kiểm tra chiều giấy")
                 .setMessage("Lật tờ giấy sang bên như giở sách. Chữ mặt sau có đọc xuôi không?")
                 .setCancelable(false)
-                .setPositiveButton("Đọc xuôi", (d, w) -> toast("Đã lưu căn chỉnh"))
+                .setPositiveButton("Đọc xuôi", (d, w) -> toast(saved))
                 .setNegativeButton("Bị ngược đầu", (d, w) -> {
                     rotate.setChecked(!rotate.isChecked());
-                    toast("Đã lưu căn chỉnh");
+                    toast(saved);
                 }));
     }
 
-    // ---- Tiện ích ----
+    // ---- Hồ sơ máy in ----
+
+    private void showPrinter() {
+        // Đọc trước khi đổi công tắc, vì công tắc đổi là lưu ngay.
+        boolean rev = profiles.now().reverse;
+        boolean rot = profiles.now().rotate;
+        printer.setText("Đang dùng: " + profiles.now().name);
+        reverse.setChecked(rev);
+        rotate.setChecked(rot);
+    }
+
+    private void choosePrinter() {
+        MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this)
+                .setTitle("Chọn máy in")
+                .setSingleChoiceItems(profiles.names(), profiles.index(), (d, w) -> {
+                    profiles.select(w);
+                    showPrinter();
+                    d.dismiss();
+                })
+                .setPositiveButton("Thêm máy", (d, w) -> addPrinter());
+        if (profiles.list.size() > 1) {
+            b.setNegativeButton("Xoá máy đang dùng", (d, w) -> {
+                profiles.removeCurrent();
+                showPrinter();
+            });
+        }
+        show(b);
+    }
+
+    private void addPrinter() {
+        EditText name = new EditText(this);
+        name.setHint("Ví dụ: Máy ở nhà");
+        name.setSingleLine(true);
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle("Thêm máy in")
+                .setView(padded(name))
+                .setNegativeButton("Huỷ", null)
+                .setPositiveButton("Thêm", (d, w) -> {
+                    String n = name.getText().toString().trim();
+                    if (n.isEmpty()) return;
+                    profiles.add(n);
+                    showPrinter();
+                    toast("Đã thêm. Bấm In thử và căn chỉnh cho máy này.");
+                }));
+    }
 
     private void openPrintSettings() {
         try {
@@ -448,11 +762,27 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    // ---- Tiện ích ----
+
+    private View padded(View... views) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(24 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 3, pad, 0);
+        for (View v : views) box.addView(v);
+        return box;
+    }
+
+    private void show(AlertDialog.Builder b) {
+        dialog = b.show();
+    }
+
     private void message(String title, String text) {
+        if (isFinishing() || isDestroyed()) return;
         show(new MaterialAlertDialogBuilder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null));
     }
 
     private void toast(String s) {
-        Toast.makeText(this, s, Toast.LENGTH_LONG).show();
+        Toast.makeText(getApplicationContext(), s, Toast.LENGTH_LONG).show();
     }
 }

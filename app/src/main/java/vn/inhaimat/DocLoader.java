@@ -20,34 +20,81 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /** Mọi nguồn (PDF, ảnh, trang in thử) đều quy về một file PDF trong cache. */
 final class DocLoader {
     private DocLoader() {}
 
-    static final class Doc {
+    /** Một file trong tài liệu. */
+    static final class Part {
         File file;
         String name;
         int pageCount;
-        boolean landscape;
-        Bitmap thumb;
     }
 
-    static Doc load(Context c, List<Uri> uris) throws IOException {
-        Uri first = uris.get(0);
-        String type = c.getContentResolver().getType(first);
-        boolean image = uris.size() > 1 || (type != null && type.startsWith("image/"));
-        // Tên mới mỗi lần để lượt in đang chạy không bị ghi đè file.
-        File f = File.createTempFile("doc", ".pdf", c.getCacheDir());
+    /** Một hoặc nhiều file ghép lại, trang được đánh số liên tục. */
+    static final class Doc {
+        final List<Part> parts = new ArrayList<>();
+        int pageCount;
+        boolean landscape;
+        Bitmap thumb;
+        private int[] starts = {0};
+
+        int[] starts() {
+            return starts;
+        }
+
+        String name() {
+            return parts.size() == 1 ? parts.get(0).name : parts.get(0).name + " và " + (parts.size() - 1) + " file khác";
+        }
+
+        private void add(Part p) {
+            starts = Arrays.copyOf(starts, parts.size() + 1);
+            starts[parts.size()] = pageCount;
+            parts.add(p);
+            pageCount += p.pageCount;
+        }
+    }
+
+    /** before khác null: nối thêm vào sau tài liệu đang mở. Ảnh liền nhau gộp thành một phần. */
+    static Doc load(Context c, Doc before, List<Uri> uris) throws IOException {
+        Doc d = new Doc();
+        if (before != null) {
+            for (Part p : before.parts) d.add(p);
+            d.landscape = before.landscape;
+            d.thumb = before.thumb;
+        }
+        List<File> made = new ArrayList<>();
         try {
-            if (image) imagesToPdf(c, uris, f);
-            else copy(c, first, f);
-            return open(f, image && uris.size() > 1 ? uris.size() + " ảnh" : displayName(c, first));
+            for (int i = 0; i < uris.size(); ) {
+                // Tên mới mỗi lần để lượt in đang chạy không bị ghi đè file.
+                File f = File.createTempFile("doc", ".pdf", c.getCacheDir());
+                made.add(f);
+                int end = i;
+                while (end < uris.size() && isImage(c, uris.get(end))) end++;
+                if (end > i) {
+                    imagesToPdf(c, uris.subList(i, end), f);
+                    append(d, f, end - i > 1 ? (end - i) + " ảnh" : displayName(c, uris.get(i)));
+                    i = end;
+                } else {
+                    copy(c, uris.get(i), f);
+                    append(d, f, displayName(c, uris.get(i)));
+                    i++;
+                }
+            }
+            return d;
         } catch (IOException | RuntimeException e) {
-            f.delete();
+            for (File f : made) f.delete();
             throw e;
         }
+    }
+
+    private static boolean isImage(Context c, Uri u) {
+        String type = c.getContentResolver().getType(u);
+        return type != null && type.startsWith("image/");
     }
 
     /** 2 tờ in thử: trước 1, sau 1, trước 2, sau 2. */
@@ -73,28 +120,32 @@ final class DocLoader {
         } finally {
             d.close();
         }
-        return open(f, "Trang in thử");
+        Doc doc = new Doc();
+        append(doc, f, "Trang in thử");
+        return doc;
     }
 
-    private static Doc open(File f, String name) throws IOException {
+    static void append(Doc d, File f, String name) throws IOException {
         try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
              PdfRenderer r = new PdfRenderer(fd)) {
-            Doc d = new Doc();
-            d.file = f;
-            d.name = name;
-            d.pageCount = r.getPageCount();
-            if (d.pageCount == 0) throw new IOException("file không có trang nào");
-            try (PdfRenderer.Page p = r.openPage(0)) {
-                d.landscape = p.getWidth() > p.getHeight();
-                float s = 600f / Math.max(p.getWidth(), p.getHeight());
-                d.thumb = Bitmap.createBitmap(Math.max(1, Math.round(p.getWidth() * s)),
-                        Math.max(1, Math.round(p.getHeight() * s)), Bitmap.Config.ARGB_8888);
-                d.thumb.eraseColor(Color.WHITE);
-                p.render(d.thumb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+            Part part = new Part();
+            part.file = f;
+            part.name = name;
+            part.pageCount = r.getPageCount();
+            if (part.pageCount == 0) throw new IOException(name + " không có trang nào");
+            if (d.parts.isEmpty()) {
+                try (PdfRenderer.Page p = r.openPage(0)) {
+                    d.landscape = p.getWidth() > p.getHeight();
+                    float s = 600f / Math.max(p.getWidth(), p.getHeight());
+                    d.thumb = Bitmap.createBitmap(Math.max(1, Math.round(p.getWidth() * s)),
+                            Math.max(1, Math.round(p.getHeight() * s)), Bitmap.Config.ARGB_8888);
+                    d.thumb.eraseColor(Color.WHITE);
+                    p.render(d.thumb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                }
             }
-            return d;
+            d.add(part);
         } catch (SecurityException e) {
-            throw new IOException("PDF có mật khẩu. Hãy bỏ mật khẩu rồi thử lại.");
+            throw new IOException(name + " có mật khẩu. Hãy bỏ mật khẩu rồi thử lại.");
         }
     }
 

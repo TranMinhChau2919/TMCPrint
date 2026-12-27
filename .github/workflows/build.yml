@@ -9,7 +9,19 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - run: chmod +x gradlew && ./gradlew assembleDebug --stacktrace
+      - name: Build
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            KEY=$(printf %s "$SIGNING_KEY" | tr -d '[:space:]')
+            printf %s "${KEY#*:}" | base64 -d > "$RUNNER_TEMP/key.p12"
+            export KEYSTORE_FILE="$RUNNER_TEMP/key.p12" KEYSTORE_PASSWORD="${KEY%%:*}"
+            echo "SIGNED: fixed key"
+          else
+            echo "SIGNED: temporary key"
+          fi
+          chmod +x gradlew && ./gradlew assembleDebug --stacktrace
       - run: cp app/build/outputs/apk/debug/app-debug.apk TMCPrint.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -23,6 +35,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: TMCPrint-apk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
@@ -31,4 +47,7 @@ jobs:
           api-level: 33
           target: google_apis
           arch: x86_64
-          script: bash smoke.sh
+          script: |
+            bash smoke.sh
+            adb uninstall vn.inhaimat
+            chmod +x gradlew && ./gradlew connectedDebugAndroidTest

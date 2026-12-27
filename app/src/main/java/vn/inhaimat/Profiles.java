@@ -15,6 +15,10 @@ final class Profiles {
         String name;
         boolean reverse;
         boolean rotate;
+        String url = "";   // địa chỉ để in trực tiếp
+        String model = "";
+        int dpi;
+        boolean direct;
     }
 
     private final SharedPreferences prefs;
@@ -31,6 +35,10 @@ final class Profiles {
                 p.name = o.getString("name");
                 p.reverse = o.optBoolean("reverse");
                 p.rotate = o.optBoolean("rotate");
+                p.url = o.optString("url");
+                p.model = o.optString("model");
+                p.dpi = o.optInt("dpi");
+                p.direct = o.optBoolean("direct");
                 list.add(p);
             }
         } catch (JSONException e) {
@@ -82,7 +90,8 @@ final class Profiles {
         JSONArray a = new JSONArray();
         try {
             for (Printer p : list) {
-                a.put(new JSONObject().put("name", p.name).put("reverse", p.reverse).put("rotate", p.rotate));
+                a.put(new JSONObject().put("name", p.name).put("reverse", p.reverse).put("rotate", p.rotate)
+                        .put("url", p.url).put("model", p.model).put("dpi", p.dpi).put("direct", p.direct));
             }
         } catch (JSONException e) {
             return;

@@ -13,6 +13,8 @@ import android.os.ParcelFileDescriptor;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.function.BooleanSupplier;
 
 /**
  * Vẽ mặt giấy thành ảnh. Chỉ dùng cho bản xem trước, khi cần xử lý màu,
@@ -51,10 +53,7 @@ final class SideRenderer implements Closeable {
     void write(JpegPdfWriter out, PrintPlan.Side side) throws IOException {
         out.beginPage(W, H);
         if (!side.blank()) {
-            boolean[] invert = new boolean[side.pages.length];
-            if (o.saveInk) {
-                for (int k = 0; k < invert.length; k++) invert[k] = side.pages[k] >= 0 && isDark(side.pages[k]);
-            }
+            boolean[] invert = darkPages(side);
             for (int y = 0; y < pxH; y += step) {
                 drawBand(side, y, invert);
                 jpeg.reset();
@@ -64,6 +63,46 @@ final class SideRenderer implements Closeable {
             }
         }
         out.endPage();
+    }
+
+    int width() {
+        return pxW;
+    }
+
+    int height() {
+        return pxH;
+    }
+
+    /** Vẽ một mặt rồi đưa từng dòng thang xám cho máy in. Trả về false nếu bị huỷ. */
+    boolean rows(PrintPlan.Side side, RasterWriter out, BooleanSupplier cancelled) throws IOException {
+        byte[] gray = new byte[pxW];
+        boolean blank = side.blank();
+        if (blank) Arrays.fill(gray, (byte) 255);
+        boolean[] invert = darkPages(side);
+        for (int y = 0; y < pxH; y += step) {
+            if (cancelled.getAsBoolean()) return false;
+            if (!blank) drawBand(side, y, invert);
+            int count = Math.min(step, pxH - y);
+            for (int r = 0; r < count; r += 32) {
+                int h = Math.min(32, count - r);
+                if (!blank) bmp.getPixels(row, 0, pxW, 0, r, pxW, h);
+                for (int i = 0; i < h; i++) {
+                    if (!blank) {
+                        for (int x = 0; x < pxW; x++) gray[x] = (byte) InkFilter.luma(row[i * pxW + x]);
+                    }
+                    out.row(gray, 0);
+                }
+            }
+        }
+        return true;
+    }
+
+    private boolean[] darkPages(PrintPlan.Side side) throws IOException {
+        boolean[] invert = new boolean[side.pages.length];
+        if (o.saveInk) {
+            for (int k = 0; k < invert.length; k++) invert[k] = side.pages[k] >= 0 && isDark(side.pages[k]);
+        }
+        return invert;
     }
 
     private void drawBand(PrintPlan.Side side, int bandY, boolean[] invert) throws IOException {

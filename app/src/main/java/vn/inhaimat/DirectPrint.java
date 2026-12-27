@@ -1,0 +1,125 @@
+package vn.inhaimat;
+
+import android.content.Context;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.io.BufferedOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.Inet4Address;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
+
+/** Tìm máy in trong mạng Wi-Fi và in thẳng, không qua plugin của hãng. */
+final class DirectPrint {
+    private DirectPrint() {}
+
+    /** Trả về false nếu bị huỷ trước khi gửi. */
+    static boolean print(String url, Layout l, List<PrintPlan.Side> sides, int duplex, String title, File tempDir,
+                         BooleanSupplier cancelled, IntConsumer progress) throws IOException {
+        Ipp.Caps caps = Ipp.query(url);
+        String sidesName = duplex == 1 ? "one-sided" : duplex == 2 ? "two-sided-short-edge" : "two-sided-long-edge";
+        if (duplex > 1 && !caps.sides.contains(sidesName)) {
+            throw new IOException("Máy này không tự in 2 mặt được. Hãy chọn 2 mặt thủ công.");
+        }
+        File f = File.createTempFile("raster", ".tmp", tempDir);
+        try {
+            if (!raster(l, sides, duplex, caps, f, cancelled, progress)) return false;
+            Ipp.print(url, caps, title, sidesName, f);
+            return true;
+        } finally {
+            f.delete();
+        }
+    }
+
+    static boolean raster(Layout l, List<PrintPlan.Side> sides, int duplex, Ipp.Caps caps, File f,
+                          BooleanSupplier cancelled, IntConsumer progress) throws IOException {
+        double margin = l.margins ? SidesAdapter.SAFE_MARGIN_PT : 0;
+        try (SideRenderer r = new SideRenderer(l, PdfSaver.A4_W, PdfSaver.A4_H, margin, caps.dpi, 0);
+             OutputStream out = new BufferedOutputStream(new FileOutputStream(f), 1 << 16)) {
+            RasterWriter w = new RasterWriter(out, caps.urf, r.width(), r.height(), caps.dpi, sides.size(), duplex);
+            for (int i = 0; i < sides.size(); i++) {
+                w.beginPage();
+                if (!r.rows(sides.get(i), w, cancelled)) return false;
+                w.endPage();
+                progress.accept(i + 1);
+            }
+        }
+        return true;
+    }
+
+    /** Dò máy in quanh đây. Gọi stop để ngừng. found nhận (tên, địa chỉ) trên luồng chính. */
+    static final class Finder implements NsdManager.DiscoveryListener {
+        private final NsdManager nsd;
+        private final BiConsumer<String, String> found;
+        private final Handler main = new Handler(Looper.getMainLooper());
+        private final ArrayDeque<NsdServiceInfo> queue = new ArrayDeque<>();
+        private boolean busy, stopped;
+
+        Finder(Context c, BiConsumer<String, String> found) {
+            nsd = c.getSystemService(NsdManager.class);
+            this.found = found;
+            nsd.discoverServices("_ipp._tcp", NsdManager.PROTOCOL_DNS_SD, this);
+        }
+
+        void stop() {
+            if (stopped) return;
+            stopped = true;
+            try {
+                nsd.stopServiceDiscovery(this);
+            } catch (IllegalArgumentException e) {
+                // Chưa kịp bắt đầu dò.
+            }
+        }
+
+        @Override public void onServiceFound(NsdServiceInfo s) {
+            main.post(() -> {
+                queue.add(s);
+                next();
+            });
+        }
+
+        /** Android chỉ cho hỏi địa chỉ từng máy một. */
+        private void next() {
+            if (busy || stopped || queue.isEmpty()) return;
+            busy = true;
+            nsd.resolveService(queue.poll(), new NsdManager.ResolveListener() {
+                @Override public void onResolveFailed(NsdServiceInfo s, int code) {
+                    main.post(this::done);
+                }
+
+                @Override public void onServiceResolved(NsdServiceInfo s) {
+                    main.post(() -> {
+                        if (!stopped && s.getHost() instanceof Inet4Address) {
+                            byte[] rp = s.getAttributes().get("rp");
+                            String path = rp == null ? "ipp/print" : new String(rp, StandardCharsets.UTF_8);
+                            found.accept(s.getServiceName(),
+                                    "http://" + s.getHost().getHostAddress() + ":" + s.getPort() + "/" + path);
+                        }
+                        done();
+                    });
+                }
+
+                private void done() {
+                    busy = false;
+                    next();
+                }
+            });
+        }
+
+        @Override public void onStartDiscoveryFailed(String type, int code) {}
+        @Override public void onStopDiscoveryFailed(String type, int code) {}
+        @Override public void onDiscoveryStarted(String type) {}
+        @Override public void onDiscoveryStopped(String type) {}
+        @Override public void onServiceLost(NsdServiceInfo s) {}
+    }
+}

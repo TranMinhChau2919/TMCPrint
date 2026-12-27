@@ -213,6 +213,21 @@ public class AppTest {
         }
     }
 
+    /** In thật tới máy in giả (ippeveprinter) chạy trên máy chủ build. */
+    @Test
+    public void printsDirectly() throws Exception {
+        Layout l = layout(pdf(3, 595, 842, Color.WHITE));
+        List<PrintPlan.Side> s = PrintPlan.sides(all(l), l.doc.starts(), 1, true, true);
+        s.add(new PrintPlan.Side(new int[0], true, false));
+        for (int port : new int[] {8631, 8632}) {
+            String url = "http://10.0.2.2:" + port + "/ipp/print";
+            Ipp.Caps caps = Ipp.query(url);
+            assertEquals(port == 8631, caps.urf);
+            assertEquals(600, caps.dpi);
+            assertTrue(DirectPrint.print(url, l, s, 1, "Thử in", c.getCacheDir(), () -> false, n -> {}));
+        }
+    }
+
     @Test
     public void opensFileAndPrintDialog() throws Exception {
         File f = pdf(9, 595, 842, Color.WHITE);

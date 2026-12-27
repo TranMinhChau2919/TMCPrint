@@ -16,6 +16,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.View;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.EditText;
@@ -41,6 +42,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 public class MainActivity extends AppCompatActivity {
@@ -64,7 +66,8 @@ public class MainActivity extends AppCompatActivity {
     private RadioGroup mode, binding;
     private MaterialButtonToggleGroup nup;
     private EditText range;
-    private CompoundButton margin, newSheet, gutter, numbers, gray, saveInk, reverse, rotate;
+    private CompoundButton margin, newSheet, gutter, numbers, gray, saveInk, reverse, rotate, direct;
+    private TextView directInfo;
 
     /** Cài đặt được chốt lúc bấm In, để lượt mặt sau luôn khớp lượt mặt trước. */
     private static final class Job {
@@ -144,6 +147,10 @@ public class MainActivity extends AppCompatActivity {
         reverse = findViewById(R.id.reverse);
         rotate = findViewById(R.id.rotate);
 
+        direct = findViewById(R.id.direct);
+        directInfo = findViewById(R.id.directInfo);
+
+        direct.setSaveEnabled(false);
         reverse.setSaveEnabled(false);
         rotate.setSaveEnabled(false);
         showPrinter();
@@ -151,6 +158,11 @@ public class MainActivity extends AppCompatActivity {
             profiles.now().reverse = on;
             profiles.save();
         });
+        direct.setOnCheckedChangeListener((v, on) -> {
+            profiles.now().direct = on;
+            profiles.save();
+        });
+        findViewById(R.id.connect).setOnClickListener(v -> findPrinters());
         rotate.setOnCheckedChangeListener((v, on) -> {
             profiles.now().rotate = on;
             profiles.save();
@@ -478,6 +490,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void send(Job j, List<PrintPlan.Side> sides, String title, Next next) {
+        if (profiles.now().direct && !profiles.now().url.isEmpty()) {
+            askDirect(j, sides, title, next);
+            return;
+        }
         PrintManager pm = getSystemService(PrintManager.class);
         if (pm == null) {
             message("Không in được", "Điện thoại này không hỗ trợ in.");
@@ -501,6 +517,123 @@ public class MainActivity extends AppCompatActivity {
         } catch (RuntimeException e) {
             message("Không in được", String.valueOf(e.getMessage()));
         }
+    }
+
+    // ---- In trực tiếp ----
+
+    private void askDirect(Job j, List<PrintPlan.Side> sides, String title, Next next) {
+        Profiles.Printer p = profiles.now();
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle("In " + sides.size() + " mặt?")
+                .setMessage(p.model + "\nIn trực tiếp, đen trắng, " + p.dpi + " dpi, giấy A4.")
+                .setNegativeButton("Huỷ", null)
+                .setPositiveButton("In", (d, w) -> sendDirect(j, sides, title, next, p.url)));
+    }
+
+    private void sendDirect(Job j, List<PrintPlan.Side> sides, String title, Next next, String url) {
+        AtomicBoolean cancel = new AtomicBoolean();
+        AlertDialog wait = new MaterialAlertDialogBuilder(this)
+                .setTitle("Đang gửi tới máy in")
+                .setMessage("Đang kết nối…")
+                .setCancelable(false)
+                .setNegativeButton("Huỷ", (d, w) -> cancel.set(true))
+                .show();
+        dialog = wait;
+        int duplex = j.duplex == PrintAttributes.DUPLEX_MODE_LONG_EDGE ? 3
+                : j.duplex == PrintAttributes.DUPLEX_MODE_SHORT_EDGE ? 2 : 1;
+        worker.execute(() -> {
+            String error = null;
+            boolean sent = false;
+            try {
+                sent = DirectPrint.print(url, j.layout, sides, duplex, title, getCacheDir(), cancel::get,
+                        n -> main.post(() -> wait.setMessage(n < sides.size()
+                                ? "Đang chuẩn bị mặt " + (n + 1) + "/" + sides.size()
+                                : "Đang gửi, chờ máy in nhận…")));
+            } catch (Exception | OutOfMemoryError e) {
+                error = String.valueOf(e.getMessage());
+            }
+            boolean ok = sent;
+            String failed = error;
+            main.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                wait.dismiss();
+                if (failed != null) {
+                    message("Không in trực tiếp được", failed
+                            + "\n\nKiểm tra máy in và máy tính bảng cùng Wi-Fi. Nếu máy in đã đổi địa chỉ, "
+                            + "bấm Kết nối trực tiếp lại.");
+                } else if (ok) {
+                    toast("Máy in đã nhận");
+                    next.run();
+                } else {
+                    toast("Đã huỷ in");
+                }
+            });
+        });
+    }
+
+    private void findPrinters() {
+        List<String> names = new ArrayList<>();
+        List<String> urls = new ArrayList<>();
+        ArrayAdapter<String> list = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, names);
+        AlertDialog[] box = new AlertDialog[1];
+        DirectPrint.Finder finder = new DirectPrint.Finder(this, (name, url) -> {
+            if (urls.contains(url)) return;
+            names.add(name);
+            urls.add(url);
+            list.notifyDataSetChanged();
+            if (box[0] != null) box[0].setTitle("Chọn máy in");
+        });
+        box[0] = new MaterialAlertDialogBuilder(this)
+                .setTitle("Đang tìm máy in…")
+                .setAdapter(list, (d, w) -> connect(urls.get(w)))
+                .setPositiveButton("Nhập địa chỉ IP", (d, w) -> askAddress())
+                .setNegativeButton("Đóng", null)
+                .setOnDismissListener(d -> finder.stop())
+                .show();
+        dialog = box[0];
+    }
+
+    private void askAddress() {
+        EditText ip = new EditText(this);
+        ip.setHint("Ví dụ: 192.168.1.20");
+        ip.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        ip.setSingleLine(true);
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle("Địa chỉ IP của máy in")
+                .setView(padded(ip))
+                .setNegativeButton("Huỷ", null)
+                .setPositiveButton("Kết nối", (d, w) -> {
+                    String s = ip.getText().toString().trim();
+                    if (s.matches("[A-Za-z0-9.-]+(:\\d+)?")) {
+                        connect("http://" + (s.contains(":") ? s : s + ":631") + "/ipp/print");
+                    } else {
+                        toast("Địa chỉ không đúng");
+                    }
+                }));
+    }
+
+    private void connect(String url) {
+        Profiles.Printer p = profiles.now();
+        directInfo.setText("Đang hỏi máy in…");
+        worker.execute(() -> {
+            try {
+                Ipp.Caps caps = Ipp.query(url);
+                main.post(() -> {
+                    p.url = url;
+                    p.model = caps.name;
+                    p.dpi = caps.dpi;
+                    p.direct = true;
+                    profiles.save();
+                    showPrinter();
+                    toast("Đã kết nối " + caps.name);
+                });
+            } catch (Exception e) {
+                main.post(() -> {
+                    showPrinter();
+                    message("Không kết nối được", String.valueOf(e.getMessage()));
+                });
+            }
+        });
     }
 
     // ---- Kẹt giấy ----
@@ -716,8 +849,15 @@ public class MainActivity extends AppCompatActivity {
         boolean rev = profiles.now().reverse;
         boolean rot = profiles.now().rotate;
         printer.setText("Đang dùng: " + profiles.now().name);
+        Profiles.Printer p = profiles.now();
+        boolean ready = !p.url.isEmpty();
+        boolean dir = p.direct;
         reverse.setChecked(rev);
         rotate.setChecked(rot);
+        direct.setChecked(dir);
+        visible(direct, ready);
+        directInfo.setText(ready ? p.model + ", " + p.dpi + " dpi, đen trắng"
+                : "Chữ in ra bị mờ? Kết nối trực tiếp để bỏ qua plugin máy in.");
     }
 
     private void choosePrinter() {

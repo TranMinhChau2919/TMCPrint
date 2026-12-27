@@ -68,6 +68,9 @@
 <TextView  style="@style/Head" android:text="Máy in" />
 <TextView  style="@style/Hint" android:text="Mỗi máy nhả giấy một kiểu, nên app lưu căn chỉnh riêng cho từng máy. Chọn đúng máy trước khi in." />
 <Button android:id="@+id/printer" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:layout_marginTop="8dp" android:text="Máy in của tôi" />
+<Button android:id="@+id/connect" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:text="Kết nối trực tiếp qua Wi-Fi" />
+<com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/direct" style="@style/Choice.Switch" android:text="In trực tiếp cho nét nhất" android:visibility="gone" />
+<TextView android:id="@+id/directInfo" style="@style/Hint" android:layout_marginBottom="8dp" android:text="Chữ in ra bị mờ? Kết nối trực tiếp để bỏ qua plugin máy in." />
 <Button android:id="@+id/calibrate" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:layout_marginTop="8dp" android:text="In thử và căn chỉnh" />
 <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/reverse" style="@style/Choice.Switch" android:text="Đảo thứ tự mặt sau" />
 <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/rotate" style="@style/Choice.Switch" android:text="Xoay mặt sau 180°" />

@@ -1,35 +1,71 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TMCPrint</string>
-    <color name="primary">#0B6E5F</color>
-    <color name="ink">#1B2523</color>
-    <color name="muted">#5A6865</color>
-    <color name="bg">#F3F6F5</color>
-    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:colorPrimary">@color/primary</item>
-        <item name="android:colorAccent">@color/primary</item>
-        <item name="android:windowBackground">@color/bg</item>
-        <item name="android:statusBarColor">@color/primary</item>
-        <item name="android:navigationBarColor">@color/ink</item>
+    <bool name="light">true</bool>
+    <color name="icon_bg">#0B6E5F</color>
+
+    <!-- Màu dự phòng cho máy dưới Android 12 -->
+    <color name="primary">#006B5C</color>
+    <color name="on_primary">#FFFFFF</color>
+    <color name="primary_container">#9FF2DF</color>
+    <color name="on_primary_container">#00201B</color>
+    <color name="secondary_container">#CDE8E0</color>
+    <color name="on_secondary_container">#06201B</color>
+    <color name="surface">#F5FBF8</color>
+    <color name="on_surface">#171D1B</color>
+    <color name="on_surface_variant">#3F4946</color>
+    <color name="surface_low">#EAF1EE</color>
+    <color name="surface_high">#E0E8E4</color>
+    <color name="outline">#6F7976</color>
+
+    <style name="AppTheme" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/primary</item>
+        <item name="colorOnPrimary">@color/on_primary</item>
+        <item name="colorPrimaryContainer">@color/primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/on_primary_container</item>
+        <item name="colorSecondaryContainer">@color/secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/on_secondary_container</item>
+        <item name="android:colorBackground">@color/surface</item>
+        <item name="colorSurface">@color/surface</item>
+        <item name="colorOnSurface">@color/on_surface</item>
+        <item name="colorOnSurfaceVariant">@color/on_surface_variant</item>
+        <item name="colorSurfaceContainerLow">@color/surface_low</item>
+        <item name="colorSurfaceContainerHigh">@color/surface_high</item>
+        <item name="colorOutline">@color/outline</item>
+        <item name="android:windowLightStatusBar">@bool/light</item>
+        <item name="android:windowLightNavigationBar">@bool/light</item>
     </style>
-    <style name="Card">
+
+    <style name="Card" parent="Widget.Material3.CardView.Filled">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_marginBottom">12dp</item>
-        <item name="android:background">@drawable/card</item>
-        <item name="android:orientation">vertical</item>
-        <item name="android:padding">16dp</item>
+        <item name="cardBackgroundColor">?attr/colorSurfaceContainerLow</item>
+        <item name="cardCornerRadius">24dp</item>
+        <item name="contentPadding">18dp</item>
     </style>
-    <style name="Wide">
+    <style name="Column">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">vertical</item>
+    </style>
+    <style name="Choice.Radio" parent="Widget.Material3.CompoundButton.RadioButton">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:minHeight">48dp</item>
         <item name="android:textSize">16sp</item>
     </style>
+    <style name="Choice.Switch" parent="Widget.Material3.CompoundButton.MaterialSwitch">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:textSize">16sp</item>
+    </style>
+    <style name="Choice" />
     <style name="Head">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:textColor">@color/ink</item>
+        <item name="android:textColor">?attr/colorOnSurface</item>
         <item name="android:textSize">17sp</item>
         <item name="android:textStyle">bold</item>
     </style>
@@ -37,7 +73,7 @@
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_marginTop">4dp</item>
-        <item name="android:textColor">@color/muted</item>
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
         <item name="android:textSize">14sp</item>
     </style>
 </resources>

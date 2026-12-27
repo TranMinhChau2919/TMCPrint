@@ -1,7 +1,5 @@
 package vn.inhaimat;
 
-import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
@@ -18,12 +16,20 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
 import android.widget.Button;
-import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.app.AppCompatDelegate;
+
+import com.google.android.material.button.MaterialButtonToggleGroup;
+import com.google.android.material.color.MaterialColors;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -31,7 +37,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class MainActivity extends Activity {
+public class MainActivity extends AppCompatActivity {
     private static final int PICK_PDF = 1;
     private static final int PICK_IMAGES = 2;
 
@@ -39,13 +45,16 @@ public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private DocLoader.Doc doc;
+    private Job waitingFlip; // đang chờ người dùng lật giấy
+    private AlertDialog dialog;
 
     private TextView fileName, fileInfo, summary;
     private ImageView thumb;
     private Button print, printBack;
-    private RadioGroup mode, nup, binding;
+    private RadioGroup mode, binding;
+    private MaterialButtonToggleGroup nup;
     private EditText range;
-    private CheckBox margin, reverse, rotate;
+    private CompoundButton margin, reverse, rotate;
 
     /** Cài đặt được chốt lúc bấm In, để lượt mặt sau luôn khớp lượt mặt trước. */
     private static final class Job {
@@ -57,11 +66,20 @@ public class MainActivity extends Activity {
         boolean test;
     }
 
+    /** Giữ lại khi màn hình được tạo lại, ví dụ lúc đổi sáng/tối. */
+    private static final class Kept {
+        DocLoader.Doc doc;
+        Job waitingFlip;
+    }
+
     private interface Next { void run(); }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        int surface = MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurface, 0);
+        getWindow().setStatusBarColor(surface);
+        getWindow().setNavigationBarColor(surface);
         setContentView(R.layout.main);
         prefs = getSharedPreferences("printer", MODE_PRIVATE);
 
@@ -92,12 +110,21 @@ public class MainActivity extends Activity {
         printBack.setOnClickListener(v -> startPrint(true));
 
         mode.setOnCheckedChangeListener((g, id) -> refresh());
-        nup.setOnCheckedChangeListener((g, id) -> refresh());
+        nup.addOnButtonCheckedListener((g, id, on) -> refresh());
         range.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void afterTextChanged(Editable e) { refresh(); }
         });
+
+        setUpTheme();
+
+        Object last = getLastCustomNonConfigurationInstance();
+        if (last instanceof Kept) {
+            Kept kept = (Kept) last;
+            if (kept.doc != null) showDoc(kept.doc);
+            if (kept.waitingFlip != null) askFlip(kept.waitingFlip);
+        }
 
         if (state == null) {
             File[] old = getCacheDir().listFiles((d, n) -> n.endsWith(".pdf"));
@@ -114,7 +141,44 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPostCreate(Bundle state) {
+        super.onPostCreate(state);
+        refresh(); // các lựa chọn vừa được khôi phục
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public Object onRetainCustomNonConfigurationInstance() {
+        Kept k = new Kept();
+        k.doc = doc;
+        k.waitingFlip = waitingFlip;
+        return k;
+    }
+
+    private void setUpTheme() {
+        MaterialButtonToggleGroup theme = findViewById(R.id.theme);
+        theme.setSaveEnabled(false);
+        int now = AppCompatDelegate.getDefaultNightMode();
+        theme.check(now == AppCompatDelegate.MODE_NIGHT_YES ? R.id.themeDark
+                : now == AppCompatDelegate.MODE_NIGHT_NO ? R.id.themeLight : R.id.themeSystem);
+        theme.addOnButtonCheckedListener((g, id, on) -> {
+            if (!on) return;
+            int night = id == R.id.themeDark ? AppCompatDelegate.MODE_NIGHT_YES
+                    : id == R.id.themeLight ? AppCompatDelegate.MODE_NIGHT_NO
+                    : AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM;
+            if (night == AppCompatDelegate.getDefaultNightMode()) return;
+            getSharedPreferences("ui", MODE_PRIVATE).edit().putInt("night", night).apply();
+            AppCompatDelegate.setDefaultNightMode(night);
+        });
+    }
+
+    private void show(AlertDialog.Builder b) {
+        dialog = b.show();
+    }
+
+    @Override
     protected void onDestroy() {
+        if (dialog != null) dialog.dismiss();
         worker.shutdown();
         super.onDestroy();
     }
@@ -178,11 +242,7 @@ public class MainActivity extends Activity {
             try {
                 DocLoader.Doc d = DocLoader.load(this, uris);
                 main.post(() -> {
-                    doc = d;
-                    fileName.setText(d.name);
-                    fileInfo.setText(d.pageCount + " trang");
-                    thumb.setImageBitmap(d.thumb);
-                    thumb.setVisibility(View.VISIBLE);
+                    showDoc(d);
                     if (range.length() > 0) range.setText("");
                     refresh();
                 });
@@ -196,10 +256,18 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void showDoc(DocLoader.Doc d) {
+        doc = d;
+        fileName.setText(d.name);
+        fileInfo.setText(d.pageCount + " trang");
+        thumb.setImageBitmap(d.thumb);
+        thumb.setVisibility(View.VISIBLE);
+    }
+
     // ---- Tuỳ chọn ----
 
     private int nUp() {
-        int id = nup.getCheckedRadioButtonId();
+        int id = nup.getCheckedButtonId();
         return id == R.id.nup2 ? 2 : id == R.id.nup4 ? 4 : 1;
     }
 
@@ -226,7 +294,6 @@ public class MainActivity extends Activity {
             }
         }
         print.setEnabled(ok);
-        print.setAlpha(ok ? 1f : 0.45f);
         printBack.setEnabled(ok);
     }
 
@@ -271,7 +338,8 @@ public class MainActivity extends Activity {
     }
 
     private void askFlip(Job j) {
-        new AlertDialog.Builder(this)
+        waitingFlip = j;
+        show(new MaterialAlertDialogBuilder(this)
                 .setTitle("Lật giấy")
                 .setMessage("1. Chờ máy in xong cả " + j.fronts.size() + " tờ mặt trước.\n\n"
                         + "2. Lấy nguyên chồng giấy ra, giữ đúng thứ tự.\n\n"
@@ -279,10 +347,15 @@ public class MainActivity extends Activity {
                         + (j.test ? ". Nhớ cách đặt này để lần sau làm y hệt." : ", giống cách bạn đặt lúc in thử.")
                         + "\n\n4. Bấm In mặt sau và chọn cùng máy in, khổ giấy, số bản.")
                 .setCancelable(false)
-                .setPositiveButton("In mặt sau", (d, w) -> printBacks(j))
-                .setNeutralButton("In lại mặt trước", (d, w) -> printFronts(j, true))
-                .setNegativeButton("Huỷ", null)
-                .show();
+                .setPositiveButton("In mặt sau", (d, w) -> {
+                    waitingFlip = null;
+                    printBacks(j);
+                })
+                .setNeutralButton("In lại mặt trước", (d, w) -> {
+                    waitingFlip = null;
+                    printFronts(j, true);
+                })
+                .setNegativeButton("Huỷ", (d, w) -> waitingFlip = null));
     }
 
     private void printBacks(Job j) {
@@ -340,7 +413,7 @@ public class MainActivity extends Activity {
     }
 
     private void askNumbers() {
-        new AlertDialog.Builder(this)
+        show(new MaterialAlertDialogBuilder(this)
                 .setTitle("Kiểm tra thứ tự")
                 .setMessage("Xem tờ có MẶT TRƯỚC số 1. Mặt sau của tờ đó cũng là số 1 phải không?\n\n"
                         + "Nếu chữ mặt sau in đè lên mặt trước, bạn đã đặt giấy ngược: bấm Đặt sai giấy rồi in thử lại.")
@@ -350,12 +423,11 @@ public class MainActivity extends Activity {
                     reverse.setChecked(!reverse.isChecked());
                     askDirection();
                 })
-                .setNeutralButton("Đặt sai giấy", null)
-                .show();
+                .setNeutralButton("Đặt sai giấy", null));
     }
 
     private void askDirection() {
-        new AlertDialog.Builder(this)
+        show(new MaterialAlertDialogBuilder(this)
                 .setTitle("Kiểm tra chiều giấy")
                 .setMessage("Lật tờ giấy sang bên như giở sách. Chữ mặt sau có đọc xuôi không?")
                 .setCancelable(false)
@@ -363,8 +435,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Bị ngược đầu", (d, w) -> {
                     rotate.setChecked(!rotate.isChecked());
                     toast("Đã lưu căn chỉnh");
-                })
-                .show();
+                }));
     }
 
     // ---- Tiện ích ----
@@ -378,7 +449,7 @@ public class MainActivity extends Activity {
     }
 
     private void message(String title, String text) {
-        new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
+        show(new MaterialAlertDialogBuilder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null));
     }
 
     private void toast(String s) {

@@ -1,77 +1,72 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:clipToPadding="false"
     android:padding="16dp">
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical">
-
-        <TextView style="@style/Head"
-            android:layout_marginBottom="16dp"
-            android:text="@string/app_name"
-            android:textSize="26sp" />
-
-        <LinearLayout style="@style/Card">
-            <TextView android:id="@+id/fileName" style="@style/Head" android:text="Chưa chọn tài liệu" />
-            <TextView android:id="@+id/fileInfo" style="@style/Hint" android:text="Chọn file PDF hoặc nhiều ảnh, hoặc chia sẻ file từ app khác vào đây." />
-            <ImageView android:id="@+id/thumb"
-                android:layout_width="match_parent"
-                android:layout_height="200dp"
-                android:layout_marginTop="8dp"
-                android:contentDescription="Xem trước trang đầu"
-                android:visibility="gone" />
-            <Button android:id="@+id/pickPdf" style="@style/Wide" android:layout_marginTop="8dp" android:text="Chọn PDF" />
-            <Button android:id="@+id/pickImages" style="@style/Wide" android:text="Chọn ảnh" />
-        </LinearLayout>
-
-        <LinearLayout style="@style/Card">
-            <TextView style="@style/Head" android:text="Kiểu in" />
-            <RadioGroup android:id="@+id/mode" android:layout_width="match_parent" android:layout_height="wrap_content">
-                <RadioButton android:id="@+id/modeManual" style="@style/Wide" android:checked="true" android:text="2 mặt thủ công (tự lật giấy)" />
-                <RadioButton android:id="@+id/modeAuto" style="@style/Wide" android:text="2 mặt tự động (máy có duplex)" />
-                <RadioButton android:id="@+id/modeSingle" style="@style/Wide" android:text="1 mặt" />
-            </RadioGroup>
-            <TextView style="@style/Head" android:layout_marginTop="12dp" android:text="Số trang trên mỗi mặt" />
-            <RadioGroup android:id="@+id/nup" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
-                <RadioButton android:id="@+id/nup1" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:checked="true" android:text="1" />
-                <RadioButton android:id="@+id/nup2" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:text="2" />
-                <RadioButton android:id="@+id/nup4" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:text="4" />
-            </RadioGroup>
-            <TextView style="@style/Head" android:layout_marginTop="12dp" android:text="Cách lật khi đọc" />
-            <RadioGroup android:id="@+id/binding" android:layout_width="match_parent" android:layout_height="wrap_content">
-                <RadioButton android:id="@+id/bindBook" style="@style/Wide" android:checked="true" android:text="Lật sang bên, như sách" />
-                <RadioButton android:id="@+id/bindCalendar" style="@style/Wide" android:text="Lật lên trên, như lịch" />
-            </RadioGroup>
-            <TextView style="@style/Head" android:layout_marginTop="12dp" android:text="Trang cần in" />
-            <EditText android:id="@+id/range" style="@style/Wide"
-                android:hint="Tất cả, hoặc ví dụ: 1-5, 8"
-                android:importantForAutofill="no"
-                android:inputType="text"
-                android:singleLine="true" />
-            <CheckBox android:id="@+id/margin" style="@style/Wide" android:checked="true" android:text="Thu nhỏ để không mất mép" />
-        </LinearLayout>
-
-        <LinearLayout style="@style/Card">
-            <TextView android:id="@+id/summary" style="@style/Hint" android:text="Chọn tài liệu để bắt đầu." />
-            <Button android:id="@+id/print" style="@style/Wide"
-                android:layout_marginTop="8dp"
-                android:backgroundTint="@color/primary"
-                android:enabled="false"
-                android:text="In"
-                android:textColor="#FFFFFF" />
-            <Button android:id="@+id/printBack" style="@style/Wide" android:enabled="false" android:text="Chỉ in mặt sau" />
-        </LinearLayout>
-
-        <LinearLayout style="@style/Card">
-            <TextView style="@style/Head" android:text="Máy in" />
-            <TextView style="@style/Hint" android:text="Mỗi máy nhả giấy một kiểu. In thử 2 tờ một lần để app tự chỉnh thứ tự và chiều mặt sau." />
-            <Button android:id="@+id/calibrate" style="@style/Wide" android:layout_marginTop="8dp" android:text="In thử và căn chỉnh" />
-            <CheckBox android:id="@+id/reverse" style="@style/Wide" android:text="Đảo thứ tự mặt sau" />
-            <CheckBox android:id="@+id/rotate" style="@style/Wide" android:text="Xoay mặt sau 180°" />
-            <Button android:id="@+id/printers" style="@style/Wide" android:text="Thêm máy in" />
-        </LinearLayout>
-    </LinearLayout>
+<LinearLayout style="@style/Column">
+<TextView style="@style/Head" android:layout_marginTop="12dp" android:layout_marginBottom="20dp" android:text="@string/app_name" android:textSize="32sp" />
+<com.google.android.material.card.MaterialCardView style="@style/Card">
+<LinearLayout style="@style/Column">
+<TextView android:id="@+id/fileName" style="@style/Head" android:text="Chưa chọn tài liệu" />
+<TextView android:id="@+id/fileInfo" style="@style/Hint" android:text="Chọn file PDF hoặc nhiều ảnh, hoặc chia sẻ file từ app khác vào đây." />
+<ImageView android:id="@+id/thumb" android:layout_width="match_parent" android:layout_height="220dp" android:layout_marginTop="12dp" android:contentDescription="Xem trước trang đầu" android:visibility="gone" />
+<Button android:id="@+id/pickPdf" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:layout_marginTop="8dp" android:text="Chọn PDF" />
+<Button android:id="@+id/pickImages" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp"  android:text="Chọn ảnh" />
+</LinearLayout>
+</com.google.android.material.card.MaterialCardView>
+<com.google.android.material.card.MaterialCardView style="@style/Card">
+<LinearLayout style="@style/Column">
+<TextView  style="@style/Head" android:text="Kiểu in" />
+<RadioGroup android:id="@+id/mode" android:layout_width="match_parent" android:layout_height="wrap_content">
+<RadioButton android:id="@+id/modeManual" style="@style/Choice.Radio" android:checked="true" android:text="2 mặt thủ công (tự lật giấy)" />
+<RadioButton android:id="@+id/modeAuto" style="@style/Choice.Radio" android:text="2 mặt tự động (máy có duplex)" />
+<RadioButton android:id="@+id/modeSingle" style="@style/Choice.Radio" android:text="1 mặt" />
+</RadioGroup>
+<TextView  style="@style/Head" android:layout_marginTop="16dp" android:text="Số trang trên mỗi mặt" />
+<com.google.android.material.button.MaterialButtonToggleGroup android:id="@+id/nup" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" app:singleSelection="true" app:selectionRequired="true" app:checkedButton="@+id/nup1">
+<Button android:id="@+id/nup1" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="1" />
+<Button android:id="@+id/nup2" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="2" />
+<Button android:id="@+id/nup4" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="4" />
+</com.google.android.material.button.MaterialButtonToggleGroup>
+<TextView  style="@style/Head" android:layout_marginTop="16dp" android:text="Cách lật khi đọc" />
+<RadioGroup android:id="@+id/binding" android:layout_width="match_parent" android:layout_height="wrap_content">
+<RadioButton android:id="@+id/bindBook" style="@style/Choice.Radio" android:checked="true" android:text="Lật sang bên, như sách" />
+<RadioButton android:id="@+id/bindCalendar" style="@style/Choice.Radio" android:text="Lật lên trên, như lịch" />
+</RadioGroup>
+<TextView  style="@style/Head" android:layout_marginTop="16dp" android:text="Trang cần in" />
+<EditText android:id="@+id/range" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:hint="Tất cả, hoặc ví dụ: 1-5, 8" android:importantForAutofill="no" android:inputType="text" android:singleLine="true" android:textSize="16sp" />
+<com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/margin" style="@style/Choice.Switch" android:checked="true" android:text="Thu nhỏ để không mất mép" />
+</LinearLayout>
+</com.google.android.material.card.MaterialCardView>
+<com.google.android.material.card.MaterialCardView style="@style/Card">
+<LinearLayout style="@style/Column">
+<TextView android:id="@+id/summary" style="@style/Hint" android:text="Chọn tài liệu để bắt đầu." />
+<Button android:id="@+id/print" style="@style/Widget.Material3.Button" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:layout_marginTop="8dp" android:enabled="false" android:text="In" />
+<Button android:id="@+id/printBack" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:enabled="false" android:text="Chỉ in mặt sau" />
+</LinearLayout>
+</com.google.android.material.card.MaterialCardView>
+<com.google.android.material.card.MaterialCardView style="@style/Card">
+<LinearLayout style="@style/Column">
+<TextView  style="@style/Head" android:text="Máy in" />
+<TextView  style="@style/Hint" android:text="Mỗi máy nhả giấy một kiểu. In thử 2 tờ một lần để app tự chỉnh thứ tự và chiều mặt sau." />
+<Button android:id="@+id/calibrate" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:layout_marginTop="8dp" android:text="In thử và căn chỉnh" />
+<com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/reverse" style="@style/Choice.Switch" android:text="Đảo thứ tự mặt sau" />
+<com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/rotate" style="@style/Choice.Switch" android:text="Xoay mặt sau 180°" />
+<Button android:id="@+id/printers" style="@style/Widget.Material3.Button.TextButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp"  android:text="Thêm máy in" />
+</LinearLayout>
+</com.google.android.material.card.MaterialCardView>
+<com.google.android.material.card.MaterialCardView style="@style/Card">
+<LinearLayout style="@style/Column">
+<TextView  style="@style/Head" android:text="Giao diện" />
+<com.google.android.material.button.MaterialButtonToggleGroup android:id="@+id/theme" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" app:singleSelection="true" app:selectionRequired="true" app:checkedButton="@+id/themeSystem">
+<Button android:id="@+id/themeSystem" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Tự động" />
+<Button android:id="@+id/themeLight" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Sáng" />
+<Button android:id="@+id/themeDark" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Tối" />
+</com.google.android.material.button.MaterialButtonToggleGroup>
+<TextView  style="@style/Hint" android:text="Trên Android 12 trở lên, màu của app đổi theo hình nền. Bản in luôn có nền trắng." />
+</LinearLayout>
+</com.google.android.material.card.MaterialCardView>
+</LinearLayout>
 </ScrollView>

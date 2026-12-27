@@ -489,7 +489,7 @@ public class MainActivity extends AppCompatActivity {
                 .setDuplexMode(j.duplex)
                 .build();
         PrintJob[] job = new PrintJob[1];
-        SidesAdapter adapter = new SidesAdapter(j.layout, title, sides,
+        SidesAdapter adapter = new SidesAdapter(getCacheDir(), j.layout, title, sides,
                 // Chờ một chút để hệ thống cập nhật trạng thái huỷ.
                 () -> main.postDelayed(() -> {
                     if (isFinishing() || isDestroyed()) return;
@@ -630,14 +630,15 @@ public class MainActivity extends AppCompatActivity {
         save.setText("Đang lưu…");
         worker.execute(() -> {
             String error = null;
-            try {
-                OutputStream out = getContentResolver().openOutputStream(uri, "w");
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
                 if (out == null) throw new IOException("không ghi được vào nơi này");
-                if (PdfSaver.unchanged(j.layout, j.pages)) {
-                    PdfSaver.copyOriginal(j.layout, out);
+                Layout l = j.layout;
+                if (PdfSaver.unchanged(l, j.pages)) {
+                    PdfSaver.copyOriginal(l, out);
                 } else {
-                    PdfSaver.save(j.layout, j.sides, out, n ->
-                            main.post(() -> save.setText("Đang lưu " + n + "/" + j.sides.size())));
+                    PdfSaver.write(l, j.sides, PdfSaver.A4_W, PdfSaver.A4_H,
+                            l.margins ? SidesAdapter.SAFE_MARGIN_PT : 0, l.gray || l.saveInk, getCacheDir(), out,
+                            () -> false, n -> main.post(() -> save.setText("Đang lưu " + n + "/" + j.sides.size())));
                 }
             } catch (Exception | OutOfMemoryError e) {
                 error = String.valueOf(e.getMessage());

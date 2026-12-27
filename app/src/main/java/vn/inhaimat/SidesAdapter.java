@@ -10,7 +10,7 @@ import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintDocumentInfo;
 
-import java.io.BufferedOutputStream;
+import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -19,9 +19,10 @@ import java.util.List;
 
 /** Đưa cho hệ thống in Android đúng những mặt giấy cần in ở lượt này. */
 final class SidesAdapter extends PrintDocumentAdapter {
-    static final double SAFE_MARGIN_IN = 0.16; // khoảng 4 mm
+    static final double SAFE_MARGIN_PT = 11.5; // khoảng 4 mm
 
     private final Layout layout;
+    private final File tempDir;
     private final String title;
     private final List<PrintPlan.Side> sides;
     private final Runnable onDone;
@@ -30,7 +31,8 @@ final class SidesAdapter extends PrintDocumentAdapter {
     private volatile PrintAttributes attrs;
     private volatile boolean preview;
 
-    SidesAdapter(Layout layout, String title, List<PrintPlan.Side> sides, Runnable onDone) {
+    SidesAdapter(File tempDir, Layout layout, String title, List<PrintPlan.Side> sides, Runnable onDone) {
+        this.tempDir = tempDir;
         this.layout = layout;
         this.title = title;
         this.sides = sides;
@@ -82,31 +84,34 @@ final class SidesAdapter extends PrintDocumentAdapter {
         // Lề đối xứng để hai mặt chồng khít lên nhau.
         double margin = 0;
         if (layout.margins) {
-            margin = SAFE_MARGIN_IN;
+            margin = SAFE_MARGIN_PT;
             PrintAttributes.Margins m = a.getMinMargins();
             if (m != null) {
                 int mils = Math.max(Math.max(m.getLeftMils(), m.getRightMils()),
                         Math.max(m.getTopMils(), m.getBottomMils()));
-                margin = Math.min(0.6, Math.max(margin, mils / 1000.0));
+                margin = Math.min(43, Math.max(margin, mils * 0.072));
             }
         }
         List<PageRange> written = new ArrayList<>();
-        try (SideRenderer renderer = new SideRenderer(layout, media.getWidthMils() / 1000.0,
-                media.getHeightMils() / 1000.0, isPreview ? 110 : 300, margin, isPreview ? 80 : 93);
-             OutputStream out = new BufferedOutputStream(new FileOutputStream(dest.getFileDescriptor()))) {
-            JpegPdfWriter writer = new JpegPdfWriter(out);
-            for (PageRange r : ranges) {
-                int from = Math.max(0, r.getStart());
-                int to = Math.min(sides.size() - 1, r.getEnd());
-                if (from > to) continue;
-                for (int i = from; i <= to; i++) {
-                    if (cancel.isCanceled()) return null;
-                    renderer.write(writer, sides.get(i));
-                }
-                written.add(new PageRange(from, to));
-            }
-            writer.finish();
+        List<PrintPlan.Side> wanted = new ArrayList<>();
+        for (PageRange r : ranges) {
+            int from = Math.max(0, r.getStart());
+            int to = Math.min(sides.size() - 1, r.getEnd());
+            if (from > to) continue;
+            wanted.addAll(sides.subList(from, to + 1));
+            written.add(new PageRange(from, to));
         }
-        return written.toArray(new PageRange[0]);
+        double W = media.getWidthMils() * 0.072;
+        double H = media.getHeightMils() * 0.072;
+        // Máy in đã được chọn đen trắng thì cứ gửi chữ gốc, máy tự bỏ màu.
+        boolean asImages = layout.saveInk
+                || (layout.gray && a.getColorMode() != PrintAttributes.COLOR_MODE_MONOCHROME);
+        boolean done;
+        try (OutputStream out = new FileOutputStream(dest.getFileDescriptor())) {
+            done = isPreview
+                    ? PdfSaver.images(layout, wanted, W, H, margin, 110, 80, out, cancel::isCanceled, n -> {})
+                    : PdfSaver.write(layout, wanted, W, H, margin, asImages, tempDir, out, cancel::isCanceled, n -> {});
+        }
+        return done ? written.toArray(new PageRange[0]) : null;
     }
 }

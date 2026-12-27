@@ -23,6 +23,14 @@ import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.google.android.material.button.MaterialButtonToggleGroup;
 
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
+import com.tom_roush.pdfbox.pdmodel.PDDocument;
+import com.tom_roush.pdfbox.pdmodel.PDPage;
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream;
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle;
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font;
+import com.tom_roush.pdfbox.text.PDFTextStripper;
+
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -62,9 +70,34 @@ public class AppTest {
         return l;
     }
 
+    /** Vẽ bằng cả hai cách, bảo đảm vị trí khớp nhau, rồi trả về bản giữ chữ gốc. */
     private Bitmap[] render(Layout l, List<PrintPlan.Side> sides) throws Exception {
+        Bitmap[] images = open(make(l, sides, true));
+        if (l.saveInk || l.gray) return images;
+        File f = File.createTempFile("vec", ".pdf", c.getFilesDir());
+        assertTrue(VectorWriter.write(l, sides, PdfSaver.A4_W, PdfSaver.A4_H, 0, f, () -> false, n -> {}));
+        Bitmap[] vector = open(f);
+        assertEquals(images.length, vector.length);
+        for (int i = 0; i < images.length; i++) {
+            long diff = 0;
+            for (int y = 0; y < 842; y += 3) for (int x = 0; x < 595; x += 3)
+                diff += Math.abs(InkFilter.luma(images[i].getPixel(x, y)) - InkFilter.luma(vector[i].getPixel(x, y)));
+            double mean = diff / (842 * 595 / 9.0);
+            assertTrue("lech vi tri o mat " + i + ": " + mean, mean < 2);
+        }
+        return vector;
+    }
+
+    private File make(Layout l, List<PrintPlan.Side> sides, boolean asImages) throws Exception {
         File f = File.createTempFile("out", ".pdf", c.getFilesDir());
-        PdfSaver.save(l, sides, new FileOutputStream(f), n -> {});
+        try (OutputStream o = new FileOutputStream(f)) {
+            assertTrue(PdfSaver.write(l, sides, PdfSaver.A4_W, PdfSaver.A4_H, 0, asImages, c.getCacheDir(), o,
+                    () -> false, n -> {}));
+        }
+        return f;
+    }
+
+    private Bitmap[] open(File f) throws Exception {
         try (PdfRenderer r = new PdfRenderer(ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY))) {
             Bitmap[] out = new Bitmap[r.getPageCount()];
             for (int i = 0; i < out.length; i++) {
@@ -139,6 +172,45 @@ public class AppTest {
         dark(b[0], 40, 40);        // trang nền sáng giữ nguyên
         light(b[3], 40, 40);       // mặt trắng
         light(b[4], 300, 500);     // nền tối thành nền sáng
+    }
+
+    @Test
+    public void keepsTextSharp() throws Exception {
+        PDFBoxResourceLoader.init(c);
+        // File gốc có chữ, một trang bị xoay và có khung cắt lệch gốc toạ độ.
+        File src = File.createTempFile("text", ".pdf", c.getFilesDir());
+        try (PDDocument d = new PDDocument()) {
+            for (int rotation = 0; rotation < 360; rotation += 90) {
+                PDPage p = new PDPage(new PDRectangle(0, 0, 700, 900));
+                p.setCropBox(new PDRectangle(40, 30, 595, 842));
+                p.setRotation(rotation);
+                d.addPage(p);
+                try (PDPageContentStream s = new PDPageContentStream(d, p)) {
+                    s.addRect(60, 700, 200, 150);
+                    s.fill();
+                    s.beginText();
+                    s.setFont(PDType1Font.HELVETICA, 14);
+                    s.newLineAtOffset(100, 400);
+                    s.showText("Equation" + rotation);
+                    s.endText();
+                }
+            }
+            d.save(src);
+        }
+        Layout l = layout(src);
+        for (int nUp : new int[] {1, 2, 4}) {
+            l.nUp = nUp;
+            l.viewLandscape = PrintPlan.viewLandscape(l.doc.landscape, nUp);
+            l.numbers = nUp == 2;
+            List<PrintPlan.Side> s = PrintPlan.sides(all(l), l.doc.starts(), nUp, true, true);
+            render(l, s);
+            try (PDDocument d = PDDocument.load(make(l, s, false))) {
+                String text = new PDFTextStripper().getText(d).replaceAll("\\s", "");
+                for (int rotation = 0; rotation < 360; rotation += 90) {
+                    assertTrue("mat chu goc: " + text, text.contains("Equation" + rotation));
+                }
+            }
+        }
     }
 
     @Test

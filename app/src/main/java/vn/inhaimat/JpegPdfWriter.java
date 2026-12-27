@@ -25,27 +25,36 @@ final class JpegPdfWriter {
         raw(new byte[] {'%', (byte) 0xE2, (byte) 0xE3, (byte) 0xCF, (byte) 0xD3, '\n'});
     }
 
-    /** Kích thước trang tính bằng point (1/72 inch). jpeg = null là trang trắng. */
-    void addPage(double w, double h, byte[] jpeg, int pxW, int pxH) throws IOException {
-        String resources = "<< >>";
-        String contents = "";
-        if (jpeg != null) {
-            int img = begin();
-            text("<< /Type /XObject /Subtype /Image /Width " + pxW + " /Height " + pxH
-                    + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length "
-                    + jpeg.length + " >>\nstream\n");
-            raw(jpeg);
-            text("\nendstream\nendobj\n");
-            String draw = String.format(Locale.US, "q %.3f 0 0 %.3f 0 0 cm /Im Do Q", w, h);
-            int c = begin();
-            text("<< /Length " + draw.length() + " >>\nstream\n" + draw + "\nendstream\nendobj\n");
-            resources = "<< /XObject << /Im " + img + " 0 R >> >>";
-            contents = " /Contents " + c + " 0 R";
-        }
+    private double pageW, pageH;
+    private final StringBuilder draw = new StringBuilder();
+    private final StringBuilder names = new StringBuilder();
+
+    /** Kích thước trang tính bằng point (1/72 inch). Không thêm ảnh nào là trang trắng. */
+    void beginPage(double w, double h) {
+        pageW = w;
+        pageH = h;
+        draw.setLength(0);
+        names.setLength(0);
+    }
+
+    /** x, y là góc dưới-trái của ảnh theo hệ toạ độ PDF. */
+    void addImage(byte[] jpeg, int pxW, int pxH, double x, double y, double w, double h) throws IOException {
+        int img = begin();
+        text("<< /Type /XObject /Subtype /Image /Width " + pxW + " /Height " + pxH
+                + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length "
+                + jpeg.length + " >>\nstream\n");
+        raw(jpeg);
+        text("\nendstream\nendobj\n");
+        names.append("/Im").append(img).append(' ').append(img).append(" 0 R ");
+        draw.append(String.format(Locale.US, "q %.4f 0 0 %.4f %.4f %.4f cm /Im%d Do Q\n", w, h, x, y, img));
+    }
+
+    void endPage() throws IOException {
+        int c = begin();
+        text("<< /Length " + draw.length() + " >>\nstream\n" + draw + "\nendstream\nendobj\n");
         pageIds.add(begin());
-        text(String.format(Locale.US,
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.3f %.3f] /Resources %s%s >>\nendobj\n",
-                w, h, resources, contents));
+        text(String.format(Locale.US, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.3f %.3f]"
+                + " /Resources << /XObject << %s>> >> /Contents %d 0 R >>\nendobj\n", pageW, pageH, names, c));
     }
 
     void finish() throws IOException {

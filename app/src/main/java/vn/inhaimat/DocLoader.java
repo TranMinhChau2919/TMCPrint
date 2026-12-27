@@ -168,7 +168,7 @@ final class DocLoader {
                         ImageDecoder.createSource(c.getContentResolver(), u), (dec, info, s) -> {
                             dec.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                             int big = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
-                            if (big > 3300) dec.setTargetSampleSize((big + 3299) / 3300);
+                            if (big > 6600) dec.setTargetSampleSize((big + 6599) / 6600);
                         });
                 // Nền trắng cho ảnh PNG trong suốt.
                 Bitmap b = Bitmap.createBitmap(src.getWidth(), src.getHeight(), Bitmap.Config.ARGB_8888);
@@ -178,7 +178,9 @@ final class DocLoader {
                 ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
                 b.compress(Bitmap.CompressFormat.JPEG, 94, jpeg);
                 double s = 842.0 / Math.max(b.getWidth(), b.getHeight());
-                w.addPage(b.getWidth() * s, b.getHeight() * s, jpeg.toByteArray(), b.getWidth(), b.getHeight());
+                w.beginPage(b.getWidth() * s, b.getHeight() * s);
+                w.addImage(jpeg.toByteArray(), b.getWidth(), b.getHeight(), 0, 0, b.getWidth() * s, b.getHeight() * s);
+                w.endPage();
                 b.recycle();
             }
             w.finish();

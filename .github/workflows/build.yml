@@ -55,6 +55,6 @@ jobs:
       - name: Check raster
         if: always()
         run: |
-          tail -5 /tmp/urf.log /tmp/pwg.log
+          for t in urf pwg; do tail -n 5 /tmp/$t.log; done
           ls -l /tmp/urf /tmp/pwg
           for f in /tmp/urf/* /tmp/pwg/*; do /tmp/readraster "$f"; done

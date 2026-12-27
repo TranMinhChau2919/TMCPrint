@@ -22,10 +22,11 @@ final class Placer {
 
     /**
      * Từ toạ độ trang (gốc trên-trái, y hướng xuống, point) sang toạ độ giấy W x H cùng quy ước.
-     * pw, ph là kích thước trang như khi nhìn thấy.
+     * pw, ph là kích thước phần trang được giữ lại, landscape là chiều của trang gốc.
      */
-    static double[] place(Layout o, PrintPlan.Side side, int k, double pw, double ph,
-                          double W, double H, double margin) {
+    static double[] place(Layout o, PrintPlan.Side side, int k, double pw, double ph, boolean landscape,
+                          double margin) {
+        double W = o.W, H = o.H;
         double left = margin, top = margin, right = margin, bottom = margin;
         if (o.gutter) {
             switch (PrintPlan.gutterEdge(o.longEdge, o.viewLandscape, side.back)) {
@@ -43,7 +44,7 @@ final class Placer {
         int[] cell = PrintPlan.cell(k, o.nUp, o.viewLandscape);
 
         double bh = ph + strip(o, pw, ph);
-        boolean turn = (pw > ph) != (cw > ch);
+        boolean turn = landscape != (cw > ch);
         double ew = turn ? bh : pw;
         double eh = turn ? pw : bh;
         double s = Math.min(cw / ew, ch / eh);

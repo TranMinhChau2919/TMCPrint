@@ -26,7 +26,7 @@ final class VectorWriter {
     private VectorWriter() {}
 
     /** Trả về false nếu bị huỷ giữa chừng. */
-    static boolean write(Layout o, List<PrintPlan.Side> sides, double W, double H, double margin,
+    static boolean write(Layout o, List<PrintPlan.Side> sides, double margin,
                          File target, BooleanSupplier cancelled, IntConsumer progress) throws IOException {
         MemoryUsageSetting memory = MemoryUsageSetting.setupTempFileOnly().setTempDir(target.getParentFile());
         PDDocument[] sources = new PDDocument[o.doc.parts.size()];
@@ -35,7 +35,7 @@ final class VectorWriter {
             for (int i = 0; i < sides.size(); i++) {
                 if (cancelled.getAsBoolean()) return false;
                 PrintPlan.Side side = sides.get(i);
-                PDPage paper = new PDPage(new PDRectangle((float) W, (float) H));
+                PDPage paper = new PDPage(new PDRectangle((float) o.W, (float) o.H));
                 out.addPage(paper);
                 if (!side.blank()) {
                     try (PDPageContentStream c = new PDPageContentStream(out, paper)) {
@@ -46,7 +46,7 @@ final class VectorWriter {
                             if (sources[part] == null) {
                                 sources[part] = PDDocument.load(o.doc.parts.get(part).file, memory);
                             }
-                            draw(o, side, k, global, sources[part], global - o.doc.starts()[part], layers, c, W, H, margin);
+                            draw(o, side, k, global, sources[part], global - o.doc.starts()[part], layers, c, margin);
                         }
                     }
                 }
@@ -60,7 +60,7 @@ final class VectorWriter {
     }
 
     private static void draw(Layout o, PrintPlan.Side side, int k, int global, PDDocument src, int index,
-                             LayerUtility layers, PDPageContentStream c, double W, double H, double margin)
+                             LayerUtility layers, PDPageContentStream c, double margin)
             throws IOException {
         PDPage page = src.getPage(index);
         bakeAnnotations(src, page);
@@ -74,21 +74,26 @@ final class VectorWriter {
         form.setBBox(box);
         form.setMatrix(new AffineTransform()); // tự tính vị trí bên dưới
 
-        double[] flip = {1, 0, 0, -1, 0, H};
-        double[] place = Placer.mul(flip, Placer.place(o, side, k, pw, ph, W, H, margin));
-        double[] m = Placer.mul(place, Placer.fromPdf(box.getLowerLeftX(), box.getLowerLeftY(),
-                box.getWidth(), box.getHeight(), rotation));
+        double[] keep = o.box(global, pw, ph);
+        double[] flip = {1, 0, 0, -1, 0, o.H};
+        double[] place = Placer.mul(flip, Placer.place(o, side, k, keep[2], keep[3], pw > ph, margin));
+        double[] shown = Placer.mul(place, new double[] {1, 0, 0, 1, -keep[0], -keep[1]});
+        double[] m = Placer.fromPdf(box.getLowerLeftX(), box.getLowerLeftY(),
+                box.getWidth(), box.getHeight(), rotation);
         c.saveGraphicsState();
+        c.transform(matrix(shown));
+        c.addRect((float) keep[0], (float) keep[1], (float) keep[2], (float) keep[3]);
+        c.clip();
         c.transform(matrix(m));
         c.drawForm(form);
         c.restoreGraphicsState();
 
         if (o.numbers) {
-            double strip = Placer.strip(o, pw, ph);
+            double strip = Placer.strip(o, keep[2], keep[3]);
             float size = (float) (strip * 0.55);
             String text = String.valueOf(global + 1);
             double width = PDType1Font.HELVETICA.getStringWidth(text) / 1000 * size;
-            double[] t = Placer.mul(place, new double[] {1, 0, 0, -1, (pw - width) / 2, ph + strip * 0.72});
+            double[] t = Placer.mul(place, new double[] {1, 0, 0, -1, (keep[2] - width) / 2, keep[3] + strip * 0.72});
             c.beginText();
             c.setNonStrokingColor(0f);
             c.setFont(PDType1Font.HELVETICA, size);

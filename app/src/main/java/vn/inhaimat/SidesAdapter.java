@@ -101,16 +101,16 @@ final class SidesAdapter extends PrintDocumentAdapter {
             wanted.addAll(sides.subList(from, to + 1));
             written.add(new PageRange(from, to));
         }
-        double W = media.getWidthMils() * 0.072;
-        double H = media.getHeightMils() * 0.072;
+        layout.W = media.getWidthMils() * 0.072;
+        layout.H = media.getHeightMils() * 0.072;
         // Máy in đã được chọn đen trắng thì cứ gửi chữ gốc, máy tự bỏ màu.
         boolean asImages = layout.saveInk
                 || (layout.gray && a.getColorMode() != PrintAttributes.COLOR_MODE_MONOCHROME);
         boolean done;
         try (OutputStream out = new FileOutputStream(dest.getFileDescriptor())) {
             done = isPreview
-                    ? PdfSaver.images(layout, wanted, W, H, margin, 110, 80, out, cancel::isCanceled, n -> {})
-                    : PdfSaver.write(layout, wanted, W, H, margin, asImages, tempDir, out, cancel::isCanceled, n -> {});
+                    ? PdfSaver.images(layout, wanted, margin, 110, 80, out, cancel::isCanceled, n -> {})
+                    : PdfSaver.write(layout, wanted, margin, asImages, tempDir, out, cancel::isCanceled, n -> {});
         }
         return done ? written.toArray(new PageRange[0]) : null;
     }

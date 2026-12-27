@@ -1,9 +1,12 @@
 package vn.inhaimat;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
 import android.content.Context;
 import android.content.Intent;
@@ -15,6 +18,9 @@ import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.CompoundButton;
 import android.widget.TextView;
 
 import androidx.test.core.app.ActivityScenario;
@@ -29,7 +35,11 @@ import com.tom_roush.pdfbox.pdmodel.PDPage;
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream;
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle;
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font;
+import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission;
+import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 import com.tom_roush.pdfbox.text.PDFTextStripper;
+
+import org.json.JSONObject;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -37,6 +47,8 @@ import org.junit.runner.RunWith;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 @RunWith(AndroidJUnit4.class)
@@ -75,7 +87,7 @@ public class AppTest {
         Bitmap[] images = open(make(l, sides, true));
         if (l.saveInk || l.gray) return images;
         File f = File.createTempFile("vec", ".pdf", c.getFilesDir());
-        assertTrue(VectorWriter.write(l, sides, PdfSaver.A4_W, PdfSaver.A4_H, 0, f, () -> false, n -> {}));
+        assertTrue(VectorWriter.write(l, sides, 0, f, () -> false, n -> {}));
         Bitmap[] vector = open(f);
         assertEquals(images.length, vector.length);
         for (int i = 0; i < images.length; i++) {
@@ -91,7 +103,7 @@ public class AppTest {
     private File make(Layout l, List<PrintPlan.Side> sides, boolean asImages) throws Exception {
         File f = File.createTempFile("out", ".pdf", c.getFilesDir());
         try (OutputStream o = new FileOutputStream(f)) {
-            assertTrue(PdfSaver.write(l, sides, PdfSaver.A4_W, PdfSaver.A4_H, 0, asImages, c.getCacheDir(), o,
+            assertTrue(PdfSaver.write(l, sides, 0, asImages, c.getCacheDir(), o,
                     () -> false, n -> {}));
         }
         return f;
@@ -224,8 +236,257 @@ public class AppTest {
             Ipp.Caps caps = Ipp.query(url);
             assertEquals(port == 8631, caps.urf);
             assertEquals(600, caps.dpi);
-            assertTrue(DirectPrint.print(url, l, s, 1, "Thử in", c.getCacheDir(), () -> false, n -> {}));
+boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
+            int id = DirectPrint.print(url, l, two ? s.subList(0, 2) : s, 1, two ? 2 : 1, 0, "Thử in", c.getCacheDir(),
+                    () -> false, n -> {});
+            assertTrue("khong co so hieu lenh in", id > 0);
+            int t = 0;
+            while (!Ipp.finished(url, id)) {
+                assertTrue("cho qua lau", t++ < 40);
+                Thread.sleep(1000);
+            }
+            assertEquals("", Ipp.trouble(url));
         }
+    }
+
+    @Test
+    public void cropsWhiteMargins() throws Exception {
+        // Ô đen chỉ nằm giữa trang: cắt lề xong phải to ra và chạm gần mép giấy.
+        File f = File.createTempFile("crop", ".pdf", c.getFilesDir());
+        PdfDocument d = new PdfDocument();
+        for (int i = 0; i < 2; i++) {
+            PdfDocument.Page p = d.startPage(new PdfDocument.PageInfo.Builder(595, 842, i + 1).create());
+            p.getCanvas().drawRect(150, 212, 445, 630, new Paint());
+            d.finishPage(p);
+        }
+        try (OutputStream o = new FileOutputStream(f)) {
+            d.writeTo(o);
+        }
+        d.close();
+        Layout l = layout(f);
+        l.crop = Cropper.measure(l.doc);
+        List<PrintPlan.Side> s = PrintPlan.sides(all(l), l.doc.starts(), 1, true, true);
+        Bitmap[] b = render(l, s);
+        dark(b[0], 40, 421);
+        dark(b[0], 555, 421);
+        l.nUp = 2;
+        l.viewLandscape = true;
+        l.numbers = true;
+        render(l, PrintPlan.sides(all(l), l.doc.starts(), 2, true, true));
+    }
+
+    @Test
+    public void opensLockedPdf() throws Exception {
+        PDFBoxResourceLoader.init(c);
+        File f = File.createTempFile("locked", ".pdf", c.getFilesDir());
+        try (PDDocument d = new PDDocument()) {
+            d.addPage(new PDPage());
+            StandardProtectionPolicy p = new StandardProtectionPolicy("chu", "bimat", new AccessPermission());
+            p.setEncryptionKeyLength(128);
+            d.protect(p);
+            d.save(f);
+        }
+        List<Uri> u = Collections.singletonList(Uri.fromFile(f));
+        for (String wrong : new String[] {null, "sai"}) {
+            try {
+                DocLoader.load(c, null, u, null, wrong);
+                fail("phai hoi mat khau");
+            } catch (DocLoader.NeedPassword e) {
+                assertEquals(f.getName(), e.getMessage());
+            }
+        }
+        assertEquals(1, DocLoader.load(c, null, u, null, "bimat").pageCount);
+    }
+
+    @Test
+    public void scansAndPrintsCardAtRealSize() throws Exception {
+        // Tờ giấy trắng nằm nghiêng trên bàn tối, góc trên-trái có chấm đen.
+        Bitmap photo = Bitmap.createBitmap(1200, 900, Bitmap.Config.ARGB_8888);
+        photo.eraseColor(Color.rgb(60, 50, 40));
+        float[] want = {250, 150, 980, 210, 940, 700, 200, 640};
+        android.graphics.Canvas cv = new android.graphics.Canvas(photo);
+        android.graphics.Path path = new android.graphics.Path();
+        path.moveTo(want[0], want[1]);
+        for (int i = 1; i < 4; i++) path.lineTo(want[2 * i], want[2 * i + 1]);
+        path.close();
+        Paint paint = new Paint();
+        paint.setColor(Color.rgb(230, 228, 220));
+        cv.drawPath(path, paint);
+        paint.setColor(Color.BLACK);
+        cv.drawCircle(300, 200, 22, paint);
+        Bitmap small = Bitmap.createScaledBitmap(photo, 240, 180, true);
+        int[] px = new int[240 * 180];
+        small.getPixels(px, 0, 240, 0, 0, 240, 180);
+        float[] q = ScanMath.corners(px, 240, 180);
+        assertNotNull("khong thay to giay", q);
+        for (int i = 0; i < 8; i++) assertEquals("goc " + i, want[i], q[i] * 5, 25);
+
+        File side = PaperMaker.flatten(c.getCacheDir(), photo, want, 85.6, 53.98, true);
+        Bitmap flat = android.graphics.BitmapFactory.decodeFile(side.getPath());
+        light(flat, flat.getWidth() / 2, flat.getHeight() / 2);
+        dark(flat, Math.round(flat.getWidth() * 0.075f), Math.round(flat.getHeight() * 0.095f));
+        File page = PaperMaker.flatten(c.getCacheDir(), photo, want, 0, 0, true);
+        Bitmap clean = android.graphics.BitmapFactory.decodeFile(page.getPath());
+        assertTrue("nen phai trang", InkFilter.luma(clean.getPixel(clean.getWidth() / 2, clean.getHeight() / 2)) > 245);
+
+        // Thẻ đen đặc để đo kích thước in ra.
+        Bitmap black = Bitmap.createBitmap(856, 540, Bitmap.Config.ARGB_8888);
+        black.eraseColor(Color.BLACK);
+        File j = File.createTempFile("black", ".jpg", c.getCacheDir());
+        try (OutputStream o = new FileOutputStream(j)) {
+            black.compress(Bitmap.CompressFormat.JPEG, 95, o);
+        }
+        Layout l = layout(PaperMaker.card(c.getCacheDir(), Arrays.asList(j, j), 85.6, 53.98));
+        Bitmap b = render(l, PrintPlan.sides(all(l), l.doc.starts(), 1, true, true))[0];
+        int w = 0, h = 0;
+        for (int x = 0; x < 595; x++) if (InkFilter.luma(b.getPixel(x, 330)) < 128) w++;
+        for (int y = 0; y < 842; y++) if (InkFilter.luma(b.getPixel(297, y)) < 128) h++;
+        assertEquals(85.6 * 72 / 25.4, w, 2);
+        assertEquals(2 * 53.98 * 72 / 25.4, h, 3);
+    }
+
+    @Test
+    public void scansFromGlass() throws Exception {
+        File f = File.createTempFile("glass", ".jpg", c.getCacheDir());
+        Escl.scan("http://10.0.2.2:8633/eSCL", f);
+        DocLoader.Doc d = DocLoader.load(c, null, Collections.singletonList(Uri.fromFile(f)), "Scan 1 trang", null);
+        assertEquals(1, d.pageCount);
+        assertEquals("Scan 1 trang", d.name());
+    }
+
+    @Test
+    public void newScreensAndPresets() throws Exception {
+        for (int k = 0; k < 4; k++) assertTrue(PaperMaker.ruled(c.getCacheDir(), k, 2, 595, 842).length() > 500);
+        assertTrue(PaperMaker.sharpness(c.getCacheDir()).length() > 500);
+        assertEquals(1, Updates.compare("1.10", "1.9"));
+        assertEquals(0, Updates.compare("1.5", "1.5"));
+        Bitmap photo = Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888);
+        photo.eraseColor(Color.GRAY);
+        File j = File.createTempFile("photo", ".jpg", c.getCacheDir());
+        try (OutputStream o = new FileOutputStream(j)) {
+            photo.compress(Bitmap.CompressFormat.JPEG, 90, o);
+        }
+        for (boolean card : new boolean[] {true, false}) {
+            Intent i = new Intent(c, CaptureActivity.class).putExtra(CaptureActivity.CARD, card);
+            try (ActivityScenario<CaptureActivity> s = ActivityScenario.launchActivityForResult(i)) {
+                s.onActivity(a -> a.open(Uri.fromFile(j)));
+                Thread.sleep(2500);
+                s.onActivity(a -> {
+                    assertTrue(a.findViewById(R.id.accept).isEnabled());
+                    a.findViewById(R.id.turn).performClick();
+                });
+                Thread.sleep(1500);
+                s.onActivity(a -> a.findViewById(R.id.accept).performClick());
+                Thread.sleep(3000);
+                s.onActivity(a -> a.findViewById(R.id.done).performClick());
+                Thread.sleep(2000);
+                Intent out = s.getResult().getResultData();
+                assertNotNull(card ? out.getStringExtra(CaptureActivity.PDF)
+                        : out.getStringArrayListExtra(CaptureActivity.PAGES).get(0));
+            }
+        }
+        Intent i = new Intent(c, MainActivity.class).setAction(Intent.ACTION_VIEW)
+                .setData(Uri.fromFile(pdf(9, 595, 842, Color.WHITE)));
+        try (ActivityScenario<MainActivity> s = ActivityScenario.launch(i)) {
+            Thread.sleep(3000);
+            JSONObject[] saved = new JSONObject[1];
+            s.onActivity(a -> {
+                try {
+                    ((MaterialButtonToggleGroup) a.findViewById(R.id.nup)).check(R.id.nup2);
+                    ((MaterialButtonToggleGroup) a.findViewById(R.id.paper)).check(R.id.paperA5);
+                    ((CompoundButton) a.findViewById(R.id.crop)).setChecked(true);
+                    saved[0] = a.currentPreset();
+                    ((MaterialButtonToggleGroup) a.findViewById(R.id.nup)).check(R.id.nup1);
+                    ((CompoundButton) a.findViewById(R.id.crop)).setChecked(false);
+                    a.applyPreset(saved[0]);
+                } catch (org.json.JSONException e) {
+                    throw new AssertionError(e);
+                }
+            });
+            Thread.sleep(3000);
+            s.onActivity(a -> assertEquals("9 trang, dùng 3 tờ giấy.", text(a, R.id.summary)));
+        }
+    }
+
+    /** Từ hộp thoại in của Android, chọn máy in TMCPrint rồi in: tài liệu phải quay về app. */
+    @Test
+    public void receivesFromOtherApps() throws Exception {
+        UiAutomation ui = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        for (File f : TmcPrintService.inbox(c).listFiles()) f.delete();
+        Intent i = new Intent(c, MainActivity.class).setAction(Intent.ACTION_VIEW)
+                .setData(Uri.fromFile(pdf(3, 595, 842, Color.WHITE)));
+        try (ActivityScenario<MainActivity> s = ActivityScenario.launch(i)) {
+            Thread.sleep(3000);
+            s.onActivity(a -> {
+                ((android.widget.RadioGroup) a.findViewById(R.id.mode)).check(R.id.modeSingle);
+                a.findViewById(R.id.print).performClick();
+            });
+            tap(ui, "destination_spinner", null);
+            Thread.sleep(1500);
+            if (find(ui.getRootInActiveWindow(), null, "TMCPrint (in 2") == null && !windowsHave(ui, "TMCPrint (in 2")) {
+                tap(ui, null, "All printers");
+                Thread.sleep(2500);
+            }
+            tap(ui, null, "TMCPrint (in 2");
+            Thread.sleep(3000);
+            tap(ui, "print_button", null);
+            for (int t = 0; t < 10; t++) { // lần đầu Android hỏi có tin dịch vụ in này không
+                Thread.sleep(1000);
+                AccessibilityNodeInfo ok = search(ui, "button1", null);
+                if (ok != null) ok.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+            Thread.sleep(4000);
+            boolean[] opened = new boolean[1];
+            s.onActivity(a -> opened[0] = text(a, R.id.fileName).contains(".pdf") && !text(a, R.id.fileName).startsWith("unit")
+                    || TmcPrintService.inbox(c).listFiles().length == 0);
+            android.util.Log.i("TMCTEST", "inbox " + Arrays.toString(TmcPrintService.inbox(c).list()));
+            assertTrue("tai lieu khong ve app", opened[0]);
+            assertTrue("dich vu in chua chay", TmcPrintService.received > 0);
+        }
+    }
+
+    private static boolean windowsHave(UiAutomation ui, String text) {
+        return search(ui, null, text) != null;
+    }
+
+    private static void tap(UiAutomation ui, String id, String text) throws Exception {
+        for (int t = 0; t < 15; t++) {
+            AccessibilityNodeInfo n = search(ui, id, text);
+            while (n != null && !n.isClickable()) n = n.getParent();
+            if (n != null && n.isEnabled() && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
+            Thread.sleep(1000);
+        }
+        StringBuilder b = new StringBuilder();
+        dump(ui.getRootInActiveWindow(), b);
+        fail("khong thay nut " + id + " / " + text + " trong: " + b);
+    }
+
+    private static AccessibilityNodeInfo search(UiAutomation ui, String id, String text) {
+        AccessibilityServiceInfo info = ui.getServiceInfo();
+        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        ui.setServiceInfo(info);
+        for (AccessibilityWindowInfo w : ui.getWindows()) {
+            AccessibilityNodeInfo n = find(w.getRoot(), id, text);
+            if (n != null) return n;
+        }
+        return null;
+    }
+
+    private static AccessibilityNodeInfo find(AccessibilityNodeInfo n, String id, String text) {
+        if (n == null) return null;
+        if (id != null && String.valueOf(n.getViewIdResourceName()).endsWith("/" + id)) return n;
+        if (text != null && n.getText() != null && n.getText().toString().contains(text)) return n;
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo r = find(n.getChild(i), id, text);
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    private static void dump(AccessibilityNodeInfo n, StringBuilder b) {
+        if (n == null) return;
+        if (n.getText() != null) b.append('[').append(n.getText()).append('|').append(n.getViewIdResourceName()).append(']');
+        for (int i = 0; i < n.getChildCount(); i++) dump(n.getChild(i), b);
     }
 
     @Test

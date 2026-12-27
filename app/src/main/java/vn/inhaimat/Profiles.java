@@ -18,6 +18,8 @@ final class Profiles {
         String url = "";   // địa chỉ để in trực tiếp
         String model = "";
         int dpi;
+        int forceDpi;      // 600 nếu đã thử và thấy đẹp
+        String scanUrl = "";
         boolean direct;
     }
 
@@ -38,6 +40,8 @@ final class Profiles {
                 p.url = o.optString("url");
                 p.model = o.optString("model");
                 p.dpi = o.optInt("dpi");
+                p.forceDpi = o.optInt("forceDpi");
+                p.scanUrl = o.optString("scanUrl");
                 p.direct = o.optBoolean("direct");
                 list.add(p);
             }
@@ -91,7 +95,8 @@ final class Profiles {
         try {
             for (Printer p : list) {
                 a.put(new JSONObject().put("name", p.name).put("reverse", p.reverse).put("rotate", p.rotate)
-                        .put("url", p.url).put("model", p.model).put("dpi", p.dpi).put("direct", p.direct));
+                        .put("url", p.url).put("model", p.model).put("dpi", p.dpi).put("direct", p.direct)
+                        .put("forceDpi", p.forceDpi).put("scanUrl", p.scanUrl));
             }
         } catch (JSONException e) {
             return;

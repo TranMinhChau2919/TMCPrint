@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="16dp">
+    <TextView android:id="@+id/captureTitle" style="@style/Head" />
+    <com.google.android.material.button.MaterialButtonToggleGroup android:id="@+id/cardSize" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="8dp" app:singleSelection="true" app:selectionRequired="true" app:checkedButton="@+id/sizeCard">
+        <Button android:id="@+id/sizeCard" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="CCCD, bằng lái, thẻ" />
+        <Button android:id="@+id/sizePassport" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Hộ chiếu" />
+    </com.google.android.material.button.MaterialButtonToggleGroup>
+    <vn.inhaimat.CornerView android:id="@+id/corners" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:layout_marginTop="8dp" android:layout_marginBottom="8dp" />
+    <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/clean" style="@style/Choice.Switch" android:checked="true" android:text="Làm rõ, xoá bóng" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal"><Button android:id="@+id/shoot" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginEnd="6dp" android:minHeight="52dp"  android:text="Chụp" /><Button android:id="@+id/gallery" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginEnd="6dp" android:minHeight="52dp"  android:text="Chọn ảnh" /><Button android:id="@+id/turn" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginEnd="6dp" android:minHeight="52dp"  android:text="Xoay" /></LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal"><Button android:id="@+id/accept" style="@style/Widget.Material3.Button" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginEnd="6dp" android:minHeight="52dp"  android:text="Nhận trang này" /><Button android:id="@+id/done" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginEnd="6dp" android:minHeight="52dp"  android:text="Xong" /></LinearLayout>
+</LinearLayout>

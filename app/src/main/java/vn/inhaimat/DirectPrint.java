@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.function.BiConsumer;
@@ -23,36 +24,46 @@ import java.util.function.IntConsumer;
 final class DirectPrint {
     private DirectPrint() {}
 
-    /** Trả về false nếu bị huỷ trước khi gửi. */
-    static boolean print(String url, Layout l, List<PrintPlan.Side> sides, int duplex, String title, File tempDir,
-                         BooleanSupplier cancelled, IntConsumer progress) throws IOException {
+    /** forceDpi = 0: theo máy in. Trả về số hiệu lệnh in, -1 nếu bị huỷ trước khi gửi. */
+    static int print(String url, Layout l, List<PrintPlan.Side> sides, int duplex, int copies, int forceDpi, String title,
+                         File tempDir,                         BooleanSupplier cancelled, IntConsumer progress) throws IOException {
         Ipp.Caps caps = Ipp.query(url);
+        if (forceDpi > 0) caps.dpi = forceDpi;
         String sidesName = duplex == 1 ? "one-sided" : duplex == 2 ? "two-sided-short-edge" : "two-sided-long-edge";
         if (duplex > 1 && !caps.sides.contains(sidesName)) {
             throw new IOException("Máy này không tự in 2 mặt được. Hãy chọn 2 mặt thủ công.");
         }
         File f = File.createTempFile("raster", ".tmp", tempDir);
         try {
-            if (!raster(l, sides, duplex, caps, f, cancelled, progress)) return false;
-            Ipp.print(url, caps, title, sidesName, f);
-            return true;
+            if (!raster(l, sides, duplex, copies, caps, f, cancelled, progress)) return -1;
+            return Ipp.print(url, caps, title, sidesName, l.media, f);
         } finally {
             f.delete();
         }
     }
 
-    static boolean raster(Layout l, List<PrintPlan.Side> sides, int duplex, Ipp.Caps caps, File f,
+    static boolean raster(Layout l, List<PrintPlan.Side> sides, int duplex, int copies, Ipp.Caps caps, File f,
                           BooleanSupplier cancelled, IntConsumer progress) throws IOException {
         double margin = l.margins ? SidesAdapter.SAFE_MARGIN_PT : 0;
-        try (SideRenderer r = new SideRenderer(l, PdfSaver.A4_W, PdfSaver.A4_H, margin, caps.dpi, 0);
-             OutputStream out = new BufferedOutputStream(new FileOutputStream(f), 1 << 16)) {
-            RasterWriter w = new RasterWriter(out, caps.urf, r.width(), r.height(), caps.dpi, sides.size(), duplex);
+        int pages = sides.size() * copies;
+        File once = File.createTempFile("once", ".tmp", f.getParentFile());
+        try (SideRenderer r = new SideRenderer(l, margin, caps.dpi, 0);
+             OutputStream out = new BufferedOutputStream(new FileOutputStream(once), 1 << 16)) {
+            RasterWriter w = new RasterWriter(out, caps.urf, r.width(), r.height(), caps.dpi, pages, duplex, l.media);
             for (int i = 0; i < sides.size(); i++) {
                 w.beginPage();
                 if (!r.rows(sides.get(i), w, cancelled)) return false;
                 w.endPage();
                 progress.accept(i + 1);
             }
+            out.flush();
+            // Vẽ một lần, chép lại cho đủ số bản.
+            try (OutputStream all = new FileOutputStream(f)) {
+                all.write(RasterWriter.fileHeader(caps.urf, pages));
+                for (int k = 0; k < copies; k++) Files.copy(once.toPath(), all);
+            }
+        } finally {
+            once.delete();
         }
         return true;
     }
@@ -63,12 +74,15 @@ final class DirectPrint {
         private final BiConsumer<String, String> found;
         private final Handler main = new Handler(Looper.getMainLooper());
         private final ArrayDeque<NsdServiceInfo> queue = new ArrayDeque<>();
+        private final boolean scanner;
         private boolean busy, stopped;
 
-        Finder(Context c, BiConsumer<String, String> found) {
+        /** type: _ipp._tcp là máy in, _uscan._tcp là máy scan. */
+        Finder(Context c, String type, BiConsumer<String, String> found) {
+            scanner = type.startsWith("_uscan");
             nsd = c.getSystemService(NsdManager.class);
             this.found = found;
-            nsd.discoverServices("_ipp._tcp", NsdManager.PROTOCOL_DNS_SD, this);
+            nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, this);
         }
 
         void stop() {
@@ -100,8 +114,8 @@ final class DirectPrint {
                 @Override public void onServiceResolved(NsdServiceInfo s) {
                     main.post(() -> {
                         if (!stopped && s.getHost() instanceof Inet4Address) {
-                            byte[] rp = s.getAttributes().get("rp");
-                            String path = rp == null ? "ipp/print" : new String(rp, StandardCharsets.UTF_8);
+                            byte[] rp = s.getAttributes().get(scanner ? "rs" : "rp");
+                            String path = rp == null ? scanner ? "eSCL" : "ipp/print" : new String(rp, StandardCharsets.UTF_8).replaceAll("^/|/$", "");
                             found.accept(s.getServiceName(),
                                     "http://" + s.getHost().getHostAddress() + ":" + s.getPort() + "/" + path);
                         }

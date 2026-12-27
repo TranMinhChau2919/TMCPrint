@@ -14,13 +14,20 @@ final class RasterWriter {
     private final OutputStream out;
     private final boolean urf;
     private final int width, height, dpi, pages;
+    private final String media;
     private final int duplex; // 1: một mặt, 2: lật cạnh ngắn, 3: lật cạnh dài
 
     private byte[] prev, cur, next, fixed, last;
     private int rows, repeat;
 
-    RasterWriter(OutputStream out, boolean urf, int width, int height, int dpi, int pages, int duplex)
-            throws IOException {
+    /** Phần mở đầu file, đứng trước mọi trang. */
+    static byte[] fileHeader(boolean urf, int pages) {
+        if (!urf) return "RaS2".getBytes(StandardCharsets.US_ASCII);
+        return ByteBuffer.allocate(12).put("UNIRAST\0".getBytes(StandardCharsets.US_ASCII)).putInt(pages).array();
+    }
+
+    RasterWriter(OutputStream out, boolean urf, int width, int height, int dpi, int pages, int duplex, String media) {
+        this.media = media;
         this.out = out;
         this.urf = urf;
         this.width = width;
@@ -33,8 +40,6 @@ final class RasterWriter {
         next = new byte[width];
         fixed = new byte[width];
         last = new byte[width];
-        out.write((urf ? "UNIRAST\0" : "RaS2").getBytes(StandardCharsets.US_ASCII));
-        if (urf) out.write(ByteBuffer.allocate(4).putInt(pages).array());
     }
 
     void beginPage() throws IOException {
@@ -139,7 +144,7 @@ final class RasterWriter {
         b.putInt(272, duplex > 1 ? 1 : 0);
         b.putInt(276, dpi).putInt(280, dpi);
         b.putInt(340, 1);
-        b.putInt(352, 595).putInt(356, 842);
+        b.putInt(352, Math.round(width * 72f / dpi)).putInt(356, Math.round(height * 72f / dpi));
         b.putInt(368, duplex == 2 ? 1 : 0);
         b.putInt(372, width).putInt(376, height);
         b.putInt(384, 8).putInt(388, 8).putInt(392, width);
@@ -147,7 +152,7 @@ final class RasterWriter {
         b.putInt(420, 1);
         b.putInt(452, pages).putInt(456, 1).putInt(460, 1);
         b.putInt(484, 5);
-        text(b, 1732, "iso_a4_210x297mm");
+        text(b, 1732, media);
         return b.array();
     }
 

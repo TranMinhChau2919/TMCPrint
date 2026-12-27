@@ -22,6 +22,15 @@ import java.util.regex.Pattern;
 final class Ipp {
     private Ipp() {}
 
+    static final class Refused extends IOException {
+        final int status;
+
+        Refused(int status, String message) {
+            super(message);
+            this.status = status;
+        }
+    }
+
     /** Những gì máy in khai báo, chỉ phần app cần. */
     static final class Caps {
         String name = "Máy in";
@@ -83,7 +92,8 @@ final class Ipp {
         return max;
     }
 
-    static void print(String url, Caps c, String title, String sides, File data) throws IOException {
+    /** Trả về số hiệu lệnh in, 0 nếu máy không cho biết. */
+    static int print(String url, Caps c, String title, String sides, String media, File data) throws IOException {
         ByteArrayOutputStream b = new ByteArrayOutputStream();
         DataOutputStream d = new DataOutputStream(b);
         head(d, 0x0002, url);
@@ -91,7 +101,7 @@ final class Ipp {
         attr(d, 0x42, "job-name", title.length() > 60 ? title.substring(0, 60) : title);
         attr(d, 0x49, "document-format", c.urf ? "image/urf" : "image/pwg-raster");
         d.writeByte(2); // thuộc tính của lệnh in
-        attr(d, 0x44, "media", "iso_a4_210x297mm");
+        attr(d, 0x44, "media", media);
         if (c.sides.contains(sides)) attr(d, 0x44, "sides", sides);
         if (c.high) integer(d, 0x23, "print-quality", 5);
         if (c.mono) attr(d, 0x44, "print-color-mode", "monochrome");
@@ -103,7 +113,46 @@ final class Ipp {
             d.writeByte(3); // dpi
         }
         d.writeByte(3);
-        post(url, b.toByteArray(), data);
+        List<String> id = get(post(url, b.toByteArray(), data), "job-id");
+        return id.isEmpty() ? 0 : Integer.parseInt(id.get(0));
+    }
+
+    /** true khi lệnh in đã kết thúc. Báo lỗi nếu máy huỷ lệnh. */
+    static boolean finished(String url, int job) throws IOException {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        DataOutputStream d = new DataOutputStream(b);
+        head(d, 0x0009, url);
+        integer(d, 0x21, "job-id", job);
+        attr(d, 0x42, "requesting-user-name", "TMCPrint");
+        d.writeByte(3);
+        try {
+            List<String> s = get(post(url, b.toByteArray(), null), "job-state");
+            int state = s.isEmpty() ? 9 : Integer.parseInt(s.get(0));
+            if (state == 7 || state == 8) throw new Refused(0, "Máy in đã huỷ lệnh này");
+            return state >= 9;
+        } catch (Refused e) {
+            if (e.status >= 0x0400 && e.status < 0x0500) return true; // máy đã xoá lệnh vì in xong
+            throw e;
+        }
+    }
+
+    /** Lý do máy đang dừng, chuỗi rỗng nếu bình thường. */
+    static String trouble(String url) throws IOException {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        DataOutputStream d = new DataOutputStream(b);
+        head(d, 0x000B, url);
+        attr(d, 0x44, "requested-attributes", "printer-state-reasons");
+        d.writeByte(3);
+        return explain(String.join(" ", get(post(url, b.toByteArray(), null), "printer-state-reasons")));
+    }
+
+    static String explain(String r) {
+        if (r.contains("jam")) return "Kẹt giấy";
+        if (r.contains("media-empty") || r.contains("media-needed")) return "Hết giấy";
+        if (r.contains("door-open") || r.contains("cover-open") || r.contains("interlock-open")) return "Nắp máy đang mở";
+        if (r.contains("toner-empty") || r.contains("marker-supply-empty")) return "Hết mực";
+        if (r.contains("toner-low") || r.contains("marker-supply-low")) return "Sắp hết mực";
+        return "";
     }
 
     private static List<String> get(Map<String, List<String>> a, String k) {
@@ -189,7 +238,7 @@ final class Ipp {
         }
         if (status >= 0x0400) {
             List<String> m = get(out, "status-message");
-            throw new IOException("Máy in từ chối (mã " + Integer.toHexString(status) + ")"
+            throw new Refused(status, "Máy in từ chối (mã " + Integer.toHexString(status) + ")"
                     + (m.isEmpty() ? "" : ": " + m.get(0)));
         }
         return out;

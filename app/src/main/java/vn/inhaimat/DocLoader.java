@@ -13,6 +13,9 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 
+import com.tom_roush.pdfbox.pdmodel.PDDocument;
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException;
+
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -20,9 +23,12 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /** Mọi nguồn (PDF, ảnh, trang in thử) đều quy về một file PDF trong cache. */
 final class DocLoader {
@@ -41,6 +47,8 @@ final class DocLoader {
         int pageCount;
         boolean landscape;
         Bitmap thumb;
+        boolean exact;   // phải in đúng kích thước thật
+        float[][] crop;  // khung cắt lề, null nếu chưa đo
         private int[] starts = {0};
 
         int[] starts() {
@@ -59,8 +67,14 @@ final class DocLoader {
         }
     }
 
+    static final class NeedPassword extends IOException {
+        NeedPassword(String name) {
+            super(name);
+        }
+    }
+
     /** before khác null: nối thêm vào sau tài liệu đang mở. Ảnh liền nhau gộp thành một phần. */
-    static Doc load(Context c, Doc before, List<Uri> uris) throws IOException {
+    static Doc load(Context c, Doc before, List<Uri> uris, String title, String password) throws IOException {
         Doc d = new Doc();
         if (before != null) {
             for (Part p : before.parts) d.add(p);
@@ -77,11 +91,18 @@ final class DocLoader {
                 while (end < uris.size() && isImage(c, uris.get(end))) end++;
                 if (end > i) {
                     imagesToPdf(c, uris.subList(i, end), f);
-                    append(d, f, end - i > 1 ? (end - i) + " ảnh" : displayName(c, uris.get(i)));
+                    append(d, f, title != null ? title : end - i > 1 ? (end - i) + " ảnh" : displayName(c, uris.get(i)));
                     i = end;
                 } else {
                     copy(c, uris.get(i), f);
-                    append(d, f, displayName(c, uris.get(i)));
+                    String name = title != null ? title : displayName(c, uris.get(i));
+                    try {
+                        append(d, f, name);
+                    } catch (NeedPassword e) {
+                        if (password == null) throw e;
+                        unlock(f, name, password);
+                        append(d, f, name);
+                    }
                     i++;
                 }
             }
@@ -92,7 +113,19 @@ final class DocLoader {
         }
     }
 
+    private static void unlock(File f, String name, String password) throws IOException {
+        File open = new File(f.getPath() + ".open");
+        try (PDDocument d = PDDocument.load(f, password)) {
+            d.setAllSecurityToBeRemoved(true);
+            d.save(open);
+        } catch (InvalidPasswordException e) {
+            throw new NeedPassword(name);
+        }
+        Files.move(open.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING);
+    }
+
     private static boolean isImage(Context c, Uri u) {
+        if ("file".equals(u.getScheme())) return !String.valueOf(u.getPath()).toLowerCase(Locale.ROOT).endsWith(".pdf");
         String type = c.getContentResolver().getType(u);
         return type != null && type.startsWith("image/");
     }
@@ -145,7 +178,7 @@ final class DocLoader {
             }
             d.add(part);
         } catch (SecurityException e) {
-            throw new IOException(name + " có mật khẩu. Hãy bỏ mật khẩu rồi thử lại.");
+            throw new NeedPassword(name);
         }
     }
 
@@ -165,7 +198,8 @@ final class DocLoader {
             for (Uri u : uris) {
                 // ImageDecoder tự xoay ảnh theo EXIF.
                 Bitmap src = ImageDecoder.decodeBitmap(
-                        ImageDecoder.createSource(c.getContentResolver(), u), (dec, info, s) -> {
+                        "file".equals(u.getScheme()) ? ImageDecoder.createSource(new File(u.getPath()))
+                                : ImageDecoder.createSource(c.getContentResolver(), u), (dec, info, s) -> {
                             dec.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                             int big = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
                             if (big > 6600) dec.setTargetSampleSize((big + 6599) / 6600);
@@ -188,6 +222,7 @@ final class DocLoader {
     }
 
     private static String displayName(Context c, Uri u) {
+        if ("file".equals(u.getScheme())) return u.getLastPathSegment();
         try (Cursor q = c.getContentResolver().query(u,
                 new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (q != null && q.moveToFirst() && q.getString(0) != null) return q.getString(0);

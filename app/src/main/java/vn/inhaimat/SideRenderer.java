@@ -35,11 +35,11 @@ final class SideRenderer implements Closeable {
     private int openPart = -1;
     private PdfRenderer pdf;
 
-    /** W, H, margin tính bằng point. */
-    SideRenderer(Layout o, double W, double H, double margin, double dpi, int quality) {
+    /** margin tính bằng point. */
+    SideRenderer(Layout o, double margin, double dpi, int quality) {
         this.o = o;
-        this.W = W;
-        this.H = H;
+        W = o.W;
+        H = o.H;
         this.margin = margin;
         this.quality = quality;
         scale = dpi / 72;
@@ -113,12 +113,15 @@ final class SideRenderer implements Closeable {
             try (PdfRenderer.Page page = open(global)) {
                 float pw = page.getWidth();
                 float ph = page.getHeight();
-                double[] a = Placer.mul(new double[] {scale, 0, 0, scale, 0, -bandY},
-                        Placer.place(o, side, k, pw, ph, W, H, margin));
+                double[] keep = o.box(global, pw, ph);
+                double[] a = Placer.mul(Placer.mul(new double[] {scale, 0, 0, scale, 0, -bandY},
+                        Placer.place(o, side, k, keep[2], keep[3], pw > ph, margin)),
+                        new double[] {1, 0, 0, 1, -keep[0], -keep[1]});
                 Matrix m = new Matrix();
                 m.setValues(new float[] {(float) a[0], (float) a[2], (float) a[4],
                         (float) a[1], (float) a[3], (float) a[5], 0, 0, 1});
-                RectF area = new RectF(0, 0, pw, ph);
+                RectF area = new RectF((float) keep[0], (float) keep[1],
+                        (float) (keep[0] + keep[2]), (float) (keep[1] + keep[3]));
                 m.mapRect(area);
                 Rect clip = new Rect();
                 area.round(clip);
@@ -127,14 +130,15 @@ final class SideRenderer implements Closeable {
                     if (o.gray || o.saveInk) filter(clip, invert[k]);
                 }
                 if (o.numbers) {
-                    float strip = (float) Placer.strip(o, pw, ph);
+                    float strip = (float) Placer.strip(o, keep[2], keep[3]);
                     Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
                     p.setColor(Color.BLACK);
                     p.setTextAlign(Paint.Align.CENTER);
                     p.setTextSize(strip * 0.55f);
                     Canvas c = new Canvas(bmp);
                     c.concat(m);
-                    c.drawText(String.valueOf(global + 1), pw / 2, ph + strip * 0.72f, p);
+                    c.drawText(String.valueOf(global + 1), (float) (keep[0] + keep[2] / 2),
+                            (float) (keep[1] + keep[3] + strip * 0.72), p);
                 }
             }
         }

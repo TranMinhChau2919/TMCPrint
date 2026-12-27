@@ -3,7 +3,13 @@ package vn.inhaimat;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.IntentSender;
+import android.content.SharedPreferences;
+import android.Manifest;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -16,6 +22,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CompoundButton;
@@ -33,13 +40,23 @@ import androidx.appcompat.app.AppCompatDelegate;
 import com.google.android.material.button.MaterialButtonToggleGroup;
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions;
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning;
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -50,6 +67,13 @@ public class MainActivity extends AppCompatActivity {
     private static final int PICK_IMAGES = 2;
     private static final int PICK_MORE = 3;
     private static final int SAVE_PDF = 4;
+    private static final int SCAN_GOOGLE = 5;
+    private static final int SCAN_OWN = 6;
+    private static final int SCAN_CARD = 7;
+    private static final int[] MODES = {R.id.modeManual, R.id.modeAuto, R.id.modeSingle};
+    private static final int[] NUPS = {R.id.nup1, R.id.nup2, R.id.nup4, R.id.nupBook};
+    private static final int[] BINDINGS = {R.id.bindBook, R.id.bindCalendar};
+    private static final int[] PAPERS = {R.id.paperA4, R.id.paperA5};
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -57,22 +81,25 @@ public class MainActivity extends AppCompatActivity {
     private DocLoader.Doc doc;
     private Job waitingFlip; // đang chờ người dùng lật giấy
     private Job saveJob;     // đang chờ chọn nơi lưu
-    private boolean saving;
+    private boolean saving, takingInbox;
+    private DocLoader.Doc measuring;
     private AlertDialog dialog;
 
     private TextView fileName, fileInfo, summary;
     private ImageView thumb;
     private Button print, printBack, save, resume, printer, addFiles;
     private RadioGroup mode, binding;
-    private MaterialButtonToggleGroup nup;
-    private EditText range;
-    private CompoundButton margin, newSheet, gutter, numbers, gray, saveInk, reverse, rotate, direct;
+    private MaterialButtonToggleGroup nup, paper;
+    private EditText range, copies;
+    private final Map<String, CompoundButton> switches = new LinkedHashMap<>();
+    private CompoundButton margin, newSheet, gutter, numbers, gray, saveInk, reverse, rotate, direct, crop;
     private TextView directInfo;
 
     /** Cài đặt được chốt lúc bấm In, để lượt mặt sau luôn khớp lượt mặt trước. */
     private static final class Job {
         Layout layout;
         int pages;
+        int copies = 1;
         int duplex = PrintAttributes.DUPLEX_MODE_NONE;
         boolean reversed;
         List<PrintPlan.Side> sides; // mọi mặt theo thứ tự đọc
@@ -150,6 +177,27 @@ public class MainActivity extends AppCompatActivity {
         direct = findViewById(R.id.direct);
         directInfo = findViewById(R.id.directInfo);
 
+        paper = findViewById(R.id.paper);
+        copies = findViewById(R.id.copies);
+        crop = findViewById(R.id.crop);
+        switches.put("margin", margin);
+        switches.put("newSheet", newSheet);
+        switches.put("gutter", gutter);
+        switches.put("numbers", numbers);
+        switches.put("gray", gray);
+        switches.put("saveInk", saveInk);
+        switches.put("crop", crop);
+
+        findViewById(R.id.scan).setOnClickListener(v -> chooseScan());
+        findViewById(R.id.card).setOnClickListener(v -> startActivityForResult(
+                new Intent(this, CaptureActivity.class).putExtra(CaptureActivity.CARD, true), SCAN_CARD));
+        findViewById(R.id.ruled).setOnClickListener(v -> chooseRuled());
+        findViewById(R.id.fromApps).setOnClickListener(v -> explainFromApps());
+        findViewById(R.id.presets).setOnClickListener(v -> choosePreset());
+        findViewById(R.id.tryDpi).setOnClickListener(v -> tryDpi());
+        findViewById(R.id.update).setOnClickListener(v -> checkUpdate(true));
+        ((TextView) findViewById(R.id.version)).setText("Phiên bản " + version());
+
         direct.setSaveEnabled(false);
         reverse.setSaveEnabled(false);
         rotate.setSaveEnabled(false);
@@ -161,8 +209,9 @@ public class MainActivity extends AppCompatActivity {
         direct.setOnCheckedChangeListener((v, on) -> {
             profiles.now().direct = on;
             profiles.save();
+            refresh();
         });
-        findViewById(R.id.connect).setOnClickListener(v -> findPrinters());
+        findViewById(R.id.connect).setOnClickListener(v -> findDevices(false, this::connect));
         rotate.setOnCheckedChangeListener((v, on) -> {
             profiles.now().rotate = on;
             profiles.save();
@@ -182,6 +231,9 @@ public class MainActivity extends AppCompatActivity {
         mode.setOnCheckedChangeListener((g, id) -> refresh());
         nup.addOnButtonCheckedListener((g, id, on) -> refresh());
         newSheet.setOnCheckedChangeListener((v, on) -> refresh());
+        crop.setOnCheckedChangeListener((v, on) -> refresh());
+        paper.addOnButtonCheckedListener((g, id, on) -> refresh());
+        copies.addTextChangedListener(new AfterText(t -> refresh()));
         range.addTextChangedListener(new AfterText(t -> refresh()));
 
         setUpTheme();
@@ -197,8 +249,17 @@ public class MainActivity extends AppCompatActivity {
         if (state == null) {
             File[] old = getCacheDir().listFiles((d, n) -> n.endsWith(".pdf"));
             if (old != null) for (File f : old) f.delete();
+            File[] scans = CaptureActivity.dir(this).listFiles();
+            if (scans != null) for (File f : scans) f.delete();
             handleIntent(getIntent());
+            checkUpdate(false);
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        takeInbox();
     }
 
     @Override
@@ -271,6 +332,26 @@ public class MainActivity extends AppCompatActivity {
             writePdf(data.getData());
             return;
         }
+        if (request == SCAN_GOOGLE) {
+            GmsDocumentScanningResult scan = GmsDocumentScanningResult.fromActivityResultIntent(data);
+            List<Uri> found = new ArrayList<>();
+            if (scan != null && scan.getPages() != null) {
+                for (GmsDocumentScanningResult.Page p : scan.getPages()) found.add(p.getImageUri());
+            }
+            addScan(found);
+            return;
+        }
+        if (request == SCAN_OWN) {
+            List<Uri> found = new ArrayList<>();
+            for (String p : data.getStringArrayListExtra(CaptureActivity.PAGES)) found.add(Uri.fromFile(new File(p)));
+            addScan(found);
+            return;
+        }
+        if (request == SCAN_CARD) {
+            paper.check(R.id.paperA4);
+            loadExact(new File(data.getStringExtra(CaptureActivity.PDF)), "Giấy tờ 2 mặt");
+            return;
+        }
         List<Uri> uris = new ArrayList<>();
         ClipData clip = data.getClipData();
         if (clip != null) {
@@ -278,7 +359,7 @@ public class MainActivity extends AppCompatActivity {
         } else if (data.getData() != null) {
             uris.add(data.getData());
         }
-        load(uris, request == PICK_MORE);
+        load(uris, request == PICK_MORE, null, null);
     }
 
     @SuppressWarnings("deprecation")
@@ -300,18 +381,69 @@ public class MainActivity extends AppCompatActivity {
             default:
                 break;
         }
-        load(uris, false);
+        load(uris, false, null, null);
     }
 
-    private void load(List<Uri> uris, boolean append) {
+    /** Tài liệu gửi tới "máy in TMCPrint" từ app khác. */
+    private void takeInbox() {
+        File[] in = TmcPrintService.inbox(this).listFiles((d, n) -> n.endsWith(".pdf"));
+        if (takingInbox || in == null || in.length == 0) return;
+        takingInbox = true;
+        Arrays.sort(in, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        List<Uri> uris = new ArrayList<>();
+        for (File f : in) uris.add(Uri.fromFile(f));
+        load(uris, false, null, null);
+    }
+
+    private void clearInbox(List<Uri> uris) {
+        String box = TmcPrintService.inbox(this).getPath();
+        for (Uri u : uris) {
+            if ("file".equals(u.getScheme()) && String.valueOf(u.getPath()).startsWith(box)) new File(u.getPath()).delete();
+        }
+        takingInbox = false;
+    }
+
+    /** Trang do app tự tạo, phải in đúng kích thước thật. */
+    private void loadExact(File pdf, String name) {
+        worker.execute(() -> {
+            try {
+                DocLoader.Doc d = new DocLoader.Doc();
+                DocLoader.append(d, pdf, name);
+                d.exact = true;
+                main.post(() -> {
+                    nup.check(R.id.nup1);
+                    range.setText("");
+                    showDoc(d);
+                    refresh();
+                });
+            } catch (IOException | RuntimeException e) {
+                main.post(() -> message("Không tạo được trang", String.valueOf(e.getMessage())));
+            }
+        });
+    }
+
+    private void askPassword(List<Uri> uris, boolean append, String title, String name, boolean wrong) {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setHint("Mật khẩu");
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle(wrong ? "Mật khẩu chưa đúng" : "PDF có mật khẩu")
+                .setMessage(name)
+                .setView(padded(input))
+                .setNegativeButton("Huỷ", null)
+                .setPositiveButton("Mở", (d, w) -> load(uris, append, title, input.getText().toString())));
+    }
+
+    private void load(List<Uri> uris, boolean append, String title, String password) {
         if (uris.isEmpty()) return;
         DocLoader.Doc before = append ? doc : null;
         fileInfo.setText("Đang mở…");
         enableActions(false);
         worker.execute(() -> {
             try {
-                DocLoader.Doc d = DocLoader.load(this, before, uris);
+                DocLoader.Doc d = DocLoader.load(this, before, uris, title, password);
                 main.post(() -> {
+                    clearInbox(uris);
                     showDoc(d);
                     if (!append && range.length() > 0) range.setText("");
                     refresh();
@@ -321,10 +453,16 @@ public class MainActivity extends AppCompatActivity {
                     if (doc == null) fileInfo.setText("Chưa mở được tài liệu nào.");
                     else showDoc(doc);
                     refresh();
-                    message("Không mở được file", String.valueOf(e.getMessage()));
+                    clearInboxUnlessLocked(uris, e);
+                    if (e instanceof DocLoader.NeedPassword) askPassword(uris, append, title, e.getMessage(), password != null);
+                    else message("Không mở được file", String.valueOf(e.getMessage()));
                 });
             }
         });
+    }
+
+    private void clearInboxUnlessLocked(List<Uri> uris, Throwable e) {
+        if (!(e instanceof DocLoader.NeedPassword)) clearInbox(uris);
     }
 
     private void showDoc(DocLoader.Doc d) {
@@ -381,13 +519,19 @@ public class MainActivity extends AppCompatActivity {
         visible(binding, !book);
         visible(gutter, !book);
         visible(newSheet, !book && doc != null && doc.parts.size() > 1);
+        boolean exact = doc != null && doc.exact;
+        visible(crop, !exact);
+        visible(copies, directOn());
+        visible(findViewById(R.id.copiesTitle), directOn());
+        measureCrop();
         boolean ok = false;
         if (doc == null) {
             summary.setText("Chọn tài liệu để bắt đầu.");
         } else {
             try {
                 Job j = buildJob();
-                summary.setText(j.pages + " trang, dùng " + sheets(j) + " tờ giấy.");
+                summary.setText(j.pages + " trang, dùng " + sheets(j) * j.copies + " tờ giấy."
+                        + (exact && nUp() == 1 ? " In đúng kích thước thật." : ""));
                 ok = true;
             } catch (IllegalArgumentException e) {
                 summary.setText(e.getMessage());
@@ -398,6 +542,31 @@ public class MainActivity extends AppCompatActivity {
 
     private int sheets(Job j) {
         return is(R.id.modeSingle) ? j.sides.size() : j.fronts.size();
+    }
+
+    private boolean directOn() {
+        return profiles.now().direct && !profiles.now().url.isEmpty();
+    }
+
+    /** Đo lề trắng ở luồng phụ, mỗi tài liệu một lần. */
+    private void measureCrop() {
+        DocLoader.Doc d = doc;
+        if (d == null || d.exact || !crop.isChecked() || d.crop != null || measuring == d) return;
+        measuring = d;
+        worker.execute(() -> {
+            float[][] found;
+            try {
+                found = Cropper.measure(d);
+            } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                found = new float[d.pageCount][];
+                Arrays.fill(found, new float[] {0, 0, 1, 1}); // không đo được thì giữ nguyên trang
+            }
+            float[][] box = found;
+            main.post(() -> {
+                d.crop = box;
+                refresh();
+            });
+        });
     }
 
     /** Chốt mọi cài đặt trên màn hình thành một lượt in. */
@@ -414,9 +583,15 @@ public class MainActivity extends AppCompatActivity {
         // Sách nhỏ gập ngang giữa tờ giấy đứng nên luôn lật theo cạnh ngắn.
         l.longEdge = !book && PrintPlan.longEdge(
                 binding.getCheckedRadioButtonId() == R.id.bindBook, doc.landscape, l.nUp);
-        l.margins = margin.isChecked();
-        l.gutter = !book && gutter.isChecked();
-        l.numbers = numbers.isChecked();
+        if (paper.getCheckedButtonId() == R.id.paperA5) l.a5();
+        boolean exact = doc.exact && l.nUp == 1;
+        l.margins = !exact && margin.isChecked();
+        l.gutter = !exact && !book && gutter.isChecked();
+        l.numbers = !exact && numbers.isChecked();
+        if (crop.isChecked() && !doc.exact) {
+            if (doc.crop == null) throw new IllegalArgumentException("Đang đo lề trắng…");
+            l.crop = doc.crop;
+        }
         l.gray = gray.isChecked();
         l.saveInk = saveInk.isChecked();
 
@@ -427,6 +602,14 @@ public class MainActivity extends AppCompatActivity {
                 : PrintPlan.sides(pages, doc.starts(), l.nUp, newSheet.isChecked(), !single);
         if (is(R.id.modeAuto)) {
             j.duplex = l.longEdge ? PrintAttributes.DUPLEX_MODE_LONG_EDGE : PrintAttributes.DUPLEX_MODE_SHORT_EDGE;
+        }
+        if (directOn()) {
+            j.copies = parse(copies.getText().toString());
+            if (j.copies < 1 || j.copies > 99) throw new IllegalArgumentException("Số bản phải từ 1 đến 99");
+            // In 2 mặt tự động nhiều bản: mỗi bản phải bắt đầu ở tờ mới.
+            if (is(R.id.modeAuto) && j.copies > 1 && j.sides.size() % 2 == 1) {
+                j.sides.add(new PrintPlan.Side(new int[0], true, false));
+            }
         }
         j.reversed = profiles.now().reverse;
         j.fronts = PrintPlan.fronts(j.sides);
@@ -467,7 +650,7 @@ public class MainActivity extends AppCompatActivity {
         show(new MaterialAlertDialogBuilder(this)
                 .setTitle("Lật giấy")
                 .setMessage("1. Chờ máy in xong mặt trước.\n\n"
-                        + "2. Lấy đủ " + j.backs.size() + " tờ ra, giữ đúng thứ tự.\n\n"
+                        + "2. Lấy đủ " + j.backs.size() * j.copies + " tờ ra, giữ đúng thứ tự.\n\n"
                         + "3. Đặt lại vào khay sao cho mặt trắng được in"
                         + (j.test ? ". Nhớ cách đặt này để lần sau làm y hệt." : ", giống cách bạn đặt lúc in thử.")
                         + "\n\n4. Bấm In mặt sau và chọn cùng máy in, khổ giấy, số bản.")
@@ -490,7 +673,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void send(Job j, List<PrintPlan.Side> sides, String title, Next next) {
-        if (profiles.now().direct && !profiles.now().url.isEmpty()) {
+        if (directOn()) {
             askDirect(j, sides, title, next);
             return;
         }
@@ -500,7 +683,8 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         PrintAttributes attrs = new PrintAttributes.Builder()
-                .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                .setMediaSize(j.layout.media.contains("a5") ? PrintAttributes.MediaSize.ISO_A5
+                        : PrintAttributes.MediaSize.ISO_A4)
                 .setColorMode(j.layout.gray ? PrintAttributes.COLOR_MODE_MONOCHROME : PrintAttributes.COLOR_MODE_COLOR)
                 .setDuplexMode(j.duplex)
                 .build();
@@ -521,48 +705,68 @@ public class MainActivity extends AppCompatActivity {
 
     // ---- In trực tiếp ----
 
+    private static int dpi(Profiles.Printer p) {
+        return p.forceDpi > 0 ? p.forceDpi : p.dpi;
+    }
+
     private void askDirect(Job j, List<PrintPlan.Side> sides, String title, Next next) {
         Profiles.Printer p = profiles.now();
         show(new MaterialAlertDialogBuilder(this)
-                .setTitle("In " + sides.size() + " mặt?")
-                .setMessage(p.model + "\nIn trực tiếp, đen trắng, " + p.dpi + " dpi, giấy A4.")
+                .setTitle("In " + sides.size() * j.copies + " mặt?")
+                .setMessage(p.model + "\nIn trực tiếp, đen trắng, " + dpi(p) + " dpi, giấy "
+                        + (j.layout.media.contains("a5") ? "A5" : "A4") + (j.copies > 1 ? ", " + j.copies + " bản" : "") + ".")
                 .setNegativeButton("Huỷ", null)
-                .setPositiveButton("In", (d, w) -> sendDirect(j, sides, title, next, p.url)));
+                .setPositiveButton("In", (d, w) -> sendDirect(j, sides, title, next, p.forceDpi)));
     }
 
-    private void sendDirect(Job j, List<PrintPlan.Side> sides, String title, Next next, String url) {
-        AtomicBoolean cancel = new AtomicBoolean();
+    /** Gửi lệnh in rồi chờ máy in xong, để báo đúng lúc cần lật giấy. */
+    private void sendDirect(Job j, List<PrintPlan.Side> sides, String title, Next next, int forceDpi) {
+        String url = profiles.now().url;
+        AtomicBoolean stop = new AtomicBoolean();
         AlertDialog wait = new MaterialAlertDialogBuilder(this)
                 .setTitle("Đang gửi tới máy in")
                 .setMessage("Đang kết nối…")
                 .setCancelable(false)
-                .setNegativeButton("Huỷ", (d, w) -> cancel.set(true))
+                .setNegativeButton("Huỷ", (d, w) -> stop.set(true))
                 .show();
         dialog = wait;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         int duplex = j.duplex == PrintAttributes.DUPLEX_MODE_LONG_EDGE ? 3
                 : j.duplex == PrintAttributes.DUPLEX_MODE_SHORT_EDGE ? 2 : 1;
         worker.execute(() -> {
             String error = null;
-            boolean sent = false;
+            int id = -1;
             try {
-                sent = DirectPrint.print(url, j.layout, sides, duplex, title, getCacheDir(), cancel::get,
+                id = DirectPrint.print(url, j.layout, sides, duplex, j.copies, forceDpi, title, getCacheDir(), stop::get,
                         n -> main.post(() -> wait.setMessage(n < sides.size()
                                 ? "Đang chuẩn bị mặt " + (n + 1) + "/" + sides.size()
                                 : "Đang gửi, chờ máy in nhận…")));
+                if (id > 0) {
+                    main.post(() -> {
+                        wait.setTitle("Máy đang in");
+                        wait.setMessage("Giữ app mở, in xong app sẽ báo.");
+                        if (wait.getButton(AlertDialog.BUTTON_NEGATIVE) != null) {
+                            wait.getButton(AlertDialog.BUTTON_NEGATIVE).setText("Không chờ nữa");
+                        }
+                    });
+                    watch(url, id, stop, wait);
+                }
             } catch (Exception | OutOfMemoryError e) {
                 error = String.valueOf(e.getMessage());
             }
-            boolean ok = sent;
+            boolean sent = id >= 0;
             String failed = error;
             main.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 wait.dismiss();
                 if (failed != null) {
                     message("Không in trực tiếp được", failed
-                            + "\n\nKiểm tra máy in và máy tính bảng cùng Wi-Fi. Nếu máy in đã đổi địa chỉ, "
+                            + "\n\nKiểm tra máy in và máy này cùng Wi-Fi. Nếu máy in đã đổi địa chỉ, "
                             + "bấm Kết nối trực tiếp lại.");
-                } else if (ok) {
-                    toast("Máy in đã nhận");
+                } else if (sent) {
+                    if (!stop.get()) ring();
+                    toast("Máy in đã nhận xong");
                     next.run();
                 } else {
                     toast("Đã huỷ in");
@@ -571,41 +775,109 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void findPrinters() {
+    private void watch(String url, int id, AtomicBoolean stop, AlertDialog wait) throws IOException, InterruptedException {
+        int fails = 0;
+        String last = "";
+        while (!stop.get() && fails < 5) {
+            Thread.sleep(2000);
+            try {
+                if (Ipp.finished(url, id)) return;
+                String trouble = Ipp.trouble(url);
+                fails = 0;
+                if (!trouble.equals(last)) {
+                    last = trouble;
+                    main.post(() -> {
+                        wait.setMessage(trouble.isEmpty() ? "Giữ app mở, in xong app sẽ báo." : "Máy in báo: " + trouble);
+                        if (!trouble.isEmpty()) ring();
+                    });
+                }
+            } catch (Ipp.Refused e) {
+                throw e;
+            } catch (IOException e) {
+                fails++; // Wi-Fi chập chờn thì thử lại vài lần
+            }
+        }
+    }
+
+    private void ring() {
+        try {
+            Ringtone t = RingtoneManager.getRingtone(getApplicationContext(),
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION));
+            if (t != null) t.play();
+        } catch (RuntimeException e) {
+            // Máy không có âm báo.
+        }
+    }
+
+    private void tryDpi() {
+        Profiles.Printer p = profiles.now();
+        if (p.forceDpi > 0) {
+            p.forceDpi = 0;
+            profiles.save();
+            showPrinter();
+            return;
+        }
+        worker.execute(() -> {
+            try {
+                Job j = new Job();
+                j.layout = new Layout();
+                j.layout.doc = new DocLoader.Doc();
+                DocLoader.append(j.layout.doc, PaperMaker.sharpness(getCacheDir()), "Trang thử độ nét");
+                List<PrintPlan.Side> one = PrintPlan.sides(PrintPlan.parseRange("", 1), new int[] {0}, 1, false, false);
+                main.post(() -> sendDirect(j, one, "Thu 600 dpi", () -> show(new MaterialAlertDialogBuilder(this)
+                        .setTitle("Trang vừa in có ổn không?")
+                        .setMessage("Xem chữ có nét không và vạch cuối trang có dài đúng 10 cm không. "
+                                + "Nếu máy không in gì hoặc in sai cỡ, chọn Không ổn.")
+                        .setCancelable(false)
+                        .setPositiveButton("Ổn, dùng 600 dpi", (d, w) -> {
+                            p.forceDpi = 600;
+                            profiles.save();
+                            showPrinter();
+                        })
+                        .setNegativeButton("Không ổn", (d, w) -> toast("Giữ mức " + p.dpi + " dpi"))), 600));
+            } catch (IOException | RuntimeException e) {
+                main.post(() -> toast("Không tạo được trang thử"));
+            }
+        });
+    }
+
+    /** Hộp thoại dò thiết bị trong mạng Wi-Fi. */
+    private void findDevices(boolean scanner, Consumer<String> then) {
         List<String> names = new ArrayList<>();
         List<String> urls = new ArrayList<>();
         ArrayAdapter<String> list = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, names);
         AlertDialog[] box = new AlertDialog[1];
-        DirectPrint.Finder finder = new DirectPrint.Finder(this, (name, url) -> {
+        DirectPrint.Finder finder = new DirectPrint.Finder(this, scanner ? "_uscan._tcp" : "_ipp._tcp", (name, url) -> {
             if (urls.contains(url)) return;
             names.add(name);
             urls.add(url);
             list.notifyDataSetChanged();
-            if (box[0] != null) box[0].setTitle("Chọn máy in");
+            if (box[0] != null) box[0].setTitle("Chọn máy");
         });
         box[0] = new MaterialAlertDialogBuilder(this)
-                .setTitle("Đang tìm máy in…")
-                .setAdapter(list, (d, w) -> connect(urls.get(w)))
-                .setPositiveButton("Nhập địa chỉ IP", (d, w) -> askAddress())
+                .setTitle("Đang tìm trong Wi-Fi…")
+                .setAdapter(list, (d, w) -> then.accept(urls.get(w)))
+                .setPositiveButton("Nhập địa chỉ IP", (d, w) -> askAddress(scanner, then))
                 .setNegativeButton("Đóng", null)
                 .setOnDismissListener(d -> finder.stop())
                 .show();
         dialog = box[0];
     }
 
-    private void askAddress() {
+    private void askAddress(boolean scanner, Consumer<String> then) {
         EditText ip = new EditText(this);
         ip.setHint("Ví dụ: 192.168.1.20");
         ip.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         ip.setSingleLine(true);
         show(new MaterialAlertDialogBuilder(this)
-                .setTitle("Địa chỉ IP của máy in")
+                .setTitle("Địa chỉ IP của máy")
                 .setView(padded(ip))
                 .setNegativeButton("Huỷ", null)
                 .setPositiveButton("Kết nối", (d, w) -> {
-                    String s = ip.getText().toString().trim();
-                    if (s.matches("[A-Za-z0-9.-]+(:\\d+)?")) {
-                        connect("http://" + (s.contains(":") ? s : s + ":631") + "/ipp/print");
+                    String t = ip.getText().toString().trim();
+                    if (t.matches("[A-Za-z0-9.-]+(:\\d+)?")) {
+                        then.accept("http://" + (t.contains(":") ? t : t + (scanner ? ":80" : ":631"))
+                                + (scanner ? "/eSCL" : "/ipp/print"));
                     } else {
                         toast("Địa chỉ không đúng");
                     }
@@ -622,6 +894,7 @@ public class MainActivity extends AppCompatActivity {
                     p.url = url;
                     p.model = caps.name;
                     p.dpi = caps.dpi;
+                    p.forceDpi = 0;
                     p.direct = true;
                     profiles.save();
                     showPrinter();
@@ -709,7 +982,7 @@ public class MainActivity extends AppCompatActivity {
     private int sheetNumber(EditText input, int count) {
         int k = parse(input.getText().toString());
         if (k >= 1 && k <= count) return k;
-        toast("Số tờ phải từ 1 đến " + count);
+        toast("Hãy nhập số từ 1 đến " + count);
         return 0;
     }
 
@@ -769,7 +1042,7 @@ public class MainActivity extends AppCompatActivity {
                 if (PdfSaver.unchanged(l, j.pages)) {
                     PdfSaver.copyOriginal(l, out);
                 } else {
-                    PdfSaver.write(l, j.sides, PdfSaver.A4_W, PdfSaver.A4_H,
+                    PdfSaver.write(l, j.sides,
                             l.margins ? SidesAdapter.SAFE_MARGIN_PT : 0, l.gray || l.saveInk, getCacheDir(), out,
                             () -> false, n -> main.post(() -> save.setText("Đang lưu " + n + "/" + j.sides.size())));
                 }
@@ -856,7 +1129,10 @@ public class MainActivity extends AppCompatActivity {
         rotate.setChecked(rot);
         direct.setChecked(dir);
         visible(direct, ready);
-        directInfo.setText(ready ? p.model + ", " + p.dpi + " dpi, đen trắng"
+        Button tryDpi = findViewById(R.id.tryDpi);
+        visible(tryDpi, ready && (p.dpi < 600 || p.forceDpi > 0));
+        tryDpi.setText(p.forceDpi > 0 ? "Quay về " + p.dpi + " dpi" : "Thử in nét hơn, 600 dpi");
+        directInfo.setText(ready ? p.model + ", " + dpi(p) + " dpi, đen trắng"
                 : "Chữ in ra bị mờ? Kết nối trực tiếp để bỏ qua plugin máy in.");
     }
 
@@ -901,6 +1177,299 @@ public class MainActivity extends AppCompatActivity {
         } catch (ActivityNotFoundException e) {
             toast("Mở Cài đặt và tìm mục In");
         }
+    }
+
+    // ---- Scan ----
+
+    private void chooseScan() {
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle("Scan tài liệu")
+                .setItems(new String[] {"Bằng camera", "Bằng mặt kính máy in"}, (d, w) -> {
+                    if (w == 0) scanCamera();
+                    else scanGlass(new ArrayList<>());
+                }));
+    }
+
+    /** Ưu tiên bộ scan của Google; máy không có dịch vụ Google thì dùng bộ scan của app. */
+    private void scanCamera() {
+        try {
+            GmsDocumentScannerOptions o = new GmsDocumentScannerOptions.Builder()
+                    .setGalleryImportAllowed(true)
+                    .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                    .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                    .build();
+            GmsDocumentScanning.getClient(o).getStartScanIntent(this)
+                    .addOnSuccessListener(sender -> {
+                        try {
+                            startIntentSenderForResult(sender, SCAN_GOOGLE, null, 0, 0, 0);
+                        } catch (IntentSender.SendIntentException e) {
+                            scanOwn();
+                        }
+                    })
+                    .addOnFailureListener(e -> scanOwn());
+        } catch (RuntimeException e) {
+            scanOwn();
+        }
+    }
+
+    private void scanOwn() {
+        startActivityForResult(new Intent(this, CaptureActivity.class), SCAN_OWN);
+    }
+
+    private void addScan(List<Uri> found) {
+        if (found.isEmpty()) return;
+        String title = "Scan " + found.size() + " trang";
+        if (doc == null || doc.exact) {
+            load(found, false, title, null);
+            return;
+        }
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle(title)
+                .setMessage("Ghép vào sau tài liệu đang mở, hay mở riêng?")
+                .setPositiveButton("Ghép vào sau", (d, w) -> load(found, true, title, null))
+                .setNegativeButton("Mở riêng", (d, w) -> load(found, false, title, null)));
+    }
+
+    private void scanGlass(ArrayList<Uri> pages) {
+        Profiles.Printer p = profiles.now();
+        List<String> tries = new ArrayList<>();
+        if (!p.scanUrl.isEmpty()) {
+            tries.add(p.scanUrl);
+        } else if (!p.url.isEmpty()) {
+            String host = Uri.parse(p.url).getHost();
+            for (int port : new int[] {80, 8080, Uri.parse(p.url).getPort()}) tries.add("http://" + host + ":" + port + "/eSCL");
+        }
+        if (tries.isEmpty()) findDevices(true, url -> scanGlass(pages, Collections.singletonList(url)));
+        else scanGlass(pages, tries);
+    }
+
+    private void scanGlass(ArrayList<Uri> pages, List<String> tries) {
+        Profiles.Printer p = profiles.now();
+        AlertDialog wait = new MaterialAlertDialogBuilder(this)
+                .setTitle("Đang scan trang " + (pages.size() + 1))
+                .setMessage("Đặt giấy úp lên mặt kính và đậy nắp.")
+                .setCancelable(false)
+                .show();
+        dialog = wait;
+        worker.execute(() -> {
+            String error = null;
+            try {
+                File f = File.createTempFile("glass", ".jpg", CaptureActivity.dir(this));
+                for (String base : tries) {
+                    try {
+                        Escl.scan(base, f);
+                        p.scanUrl = base;
+                        error = null;
+                        break;
+                    } catch (IOException e) {
+                        error = String.valueOf(e.getMessage());
+                    }
+                }
+                if (error == null) pages.add(Uri.fromFile(f));
+            } catch (Exception e) {
+                error = String.valueOf(e.getMessage());
+            }
+            String failed = error;
+            main.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                wait.dismiss();
+                if (failed == null) {
+                    profiles.save();
+                    show(new MaterialAlertDialogBuilder(this)
+                            .setTitle("Đã scan " + pages.size() + " trang")
+                            .setCancelable(false)
+                            .setPositiveButton("Xong", (d, w) -> addScan(pages))
+                            .setNegativeButton("Scan trang nữa", (d, w) -> scanGlass(pages)));
+                } else {
+                    p.scanUrl = "";
+                    MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this)
+                            .setTitle("Không scan được")
+                            .setMessage(failed)
+                            .setPositiveButton("Tìm máy scan", (d, w) ->
+                                    findDevices(true, url -> scanGlass(pages, Collections.singletonList(url))))
+                            .setNegativeButton("Đóng", null);
+                    if (!pages.isEmpty()) b.setNeutralButton("Dùng " + pages.size() + " trang đã có", (d, w) -> addScan(pages));
+                    show(b);
+                }
+            });
+        });
+    }
+
+    // ---- Giấy kẻ, in từ app khác ----
+
+    private void chooseRuled() {
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle("Giấy kẻ sẵn")
+                .setItems(PaperMaker.KINDS, (d, kind) -> {
+                    EditText n = new EditText(this);
+                    n.setInputType(InputType.TYPE_CLASS_NUMBER);
+                    n.setText("5");
+                    show(new MaterialAlertDialogBuilder(this)
+                            .setTitle("Số tờ, kẻ cả 2 mặt")
+                            .setView(padded(n))
+                            .setNegativeButton("Huỷ", null)
+                            .setPositiveButton("Tạo", (d2, w) -> makeRuled(kind, sheetNumber(n, 100))));
+                }));
+    }
+
+    private void makeRuled(int kind, int sheets) {
+        if (sheets == 0) return;
+        Layout size = new Layout();
+        if (paper.getCheckedButtonId() == R.id.paperA5) size.a5();
+        worker.execute(() -> {
+            try {
+                File f = PaperMaker.ruled(getCacheDir(), kind, sheets * 2, size.W, size.H);
+                main.post(() -> loadExact(f, PaperMaker.KINDS[kind]));
+            } catch (IOException | RuntimeException e) {
+                main.post(() -> toast("Không tạo được giấy kẻ"));
+            }
+        });
+    }
+
+    private void explainFromApps() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
+        }
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle("In từ Word và app khác")
+                .setMessage("1. Trong Word, Chrome hay app bất kỳ, bấm In.\n\n"
+                        + "2. Ở danh sách máy in, chọn TMCPrint (in 2 mặt).\n\n"
+                        + "3. Bấm nút in. Tài liệu sẽ mở trong TMCPrint. Nếu app không tự mở, bấm vào thông báo.\n\n"
+                        + "Không thấy TMCPrint trong danh sách thì mở cài đặt in và bật nó lên.")
+                .setPositiveButton("Đã hiểu", null)
+                .setNegativeButton("Mở cài đặt in", (d, w) -> openPrintSettings()));
+    }
+
+    // ---- Bộ cài đặt ----
+
+    private static int indexOf(int[] ids, int id) {
+        for (int i = 0; i < ids.length; i++) if (ids[i] == id) return i;
+        return 0;
+    }
+
+    private JSONArray presets() {
+        try {
+            return new JSONArray(getSharedPreferences("presets", MODE_PRIVATE).getString("list", "[]"));
+        } catch (JSONException e) {
+            return new JSONArray();
+        }
+    }
+
+    private void savePresets(JSONArray a) {
+        getSharedPreferences("presets", MODE_PRIVATE).edit().putString("list", a.toString()).apply();
+    }
+
+    private void choosePreset() {
+        JSONArray a = presets();
+        String[] names = new String[a.length()];
+        for (int i = 0; i < names.length; i++) names[i] = a.optJSONObject(i).optString("name");
+        MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this)
+                .setTitle(names.length == 0 ? "Chưa có bộ cài đặt nào" : "Bộ cài đặt")
+                .setPositiveButton("Lưu cài đặt hiện tại", (d, w) -> namePreset());
+        if (names.length > 0) {
+            b.setItems(names, (d, w) -> applyPreset(a.optJSONObject(w)));
+            b.setNegativeButton("Xoá bớt", (d, w) -> show(new MaterialAlertDialogBuilder(this)
+                    .setTitle("Chọn bộ cần xoá")
+                    .setItems(names, (d2, i) -> {
+                        a.remove(i);
+                        savePresets(a);
+                        toast("Đã xoá " + names[i]);
+                    })));
+        } else {
+            b.setMessage("Chỉnh xong kiểu in và các tuỳ chọn, rồi lưu lại để lần sau chạm một cái là dùng.");
+        }
+        show(b);
+    }
+
+    private void namePreset() {
+        EditText name = new EditText(this);
+        name.setHint("Ví dụ: Đề cương");
+        name.setSingleLine(true);
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle("Tên bộ cài đặt")
+                .setView(padded(name))
+                .setNegativeButton("Huỷ", null)
+                .setPositiveButton("Lưu", (d, w) -> {
+                    String n = name.getText().toString().trim();
+                    if (n.isEmpty()) return;
+                    try {
+                        JSONArray a = presets();
+                        a.put(currentPreset().put("name", n));
+                        savePresets(a);
+                        toast("Đã lưu " + n);
+                    } catch (JSONException e) {
+                        toast("Không lưu được");
+                    }
+                }));
+    }
+
+    JSONObject currentPreset() throws JSONException {
+        JSONObject o = new JSONObject()
+                .put("mode", indexOf(MODES, mode.getCheckedRadioButtonId()))
+                .put("nup", indexOf(NUPS, nup.getCheckedButtonId()))
+                .put("binding", indexOf(BINDINGS, binding.getCheckedRadioButtonId()))
+                .put("paper", indexOf(PAPERS, paper.getCheckedButtonId()));
+        for (Map.Entry<String, CompoundButton> e : switches.entrySet()) o.put(e.getKey(), e.getValue().isChecked());
+        return o;
+    }
+
+    void applyPreset(JSONObject o) {
+        mode.check(MODES[o.optInt("mode")]);
+        nup.check(NUPS[o.optInt("nup")]);
+        binding.check(BINDINGS[o.optInt("binding")]);
+        paper.check(PAPERS[o.optInt("paper")]);
+        for (Map.Entry<String, CompoundButton> e : switches.entrySet()) {
+            e.getValue().setChecked(o.optBoolean(e.getKey(), e.getValue().isChecked()));
+        }
+        refresh();
+    }
+
+    // ---- Bản mới ----
+
+    private String version() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return "0";
+        }
+    }
+
+    /** asked = false: tự kiểm tra, mỗi ngày nhiều nhất một lần, không có gì mới thì im lặng. */
+    private void checkUpdate(boolean asked) {
+        SharedPreferences p = getSharedPreferences("ui", MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        if (!asked && now - p.getLong("checked", 0) < 20 * 3600_000L) return;
+        String current = version();
+        new Thread(() -> {
+            String[] found = null;
+            String error = null;
+            try {
+                found = Updates.newer(current);
+                p.edit().putLong("checked", now).apply();
+            } catch (IOException | JSONException | RuntimeException e) {
+                error = String.valueOf(e.getMessage());
+            }
+            String[] update = found;
+            String failed = error;
+            main.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (update != null) {
+                    show(new MaterialAlertDialogBuilder(this)
+                            .setTitle("Có bản " + update[0])
+                            .setMessage("Tải xong, mở file để cài đè. Cài đặt máy in vẫn giữ nguyên.")
+                            .setNegativeButton("Để sau", null)
+                            .setPositiveButton("Tải", (d, w) -> {
+                                try {
+                                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(update[1])));
+                                } catch (ActivityNotFoundException e) {
+                                    toast("Máy không có trình duyệt");
+                                }
+                            }));
+                } else if (asked) {
+                    toast(failed == null ? "Bạn đang dùng bản mới nhất" : "Không kiểm tra được: " + failed);
+                }
+            });
+        }, "update").start();
     }
 
     // ---- Tiện ích ----

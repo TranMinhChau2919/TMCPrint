@@ -415,34 +415,43 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
         for (File f : TmcPrintService.inbox(c).listFiles()) f.delete();
         Intent i = new Intent(c, MainActivity.class).setAction(Intent.ACTION_VIEW)
                 .setData(Uri.fromFile(pdf(3, 595, 842, Color.WHITE)));
-        try (ActivityScenario<MainActivity> s = ActivityScenario.launch(i)) {
-            Thread.sleep(3000);
-            s.onActivity(a -> {
-                ((android.widget.RadioGroup) a.findViewById(R.id.mode)).check(R.id.modeSingle);
-                a.findViewById(R.id.print).performClick();
-            });
-            tap(ui, "destination_spinner", null);
-            Thread.sleep(1500);
-            if (find(ui.getRootInActiveWindow(), null, "TMCPrint (in 2") == null && !windowsHave(ui, "TMCPrint (in 2")) {
-                tap(ui, null, "All printers");
-                Thread.sleep(2500);
-            }
-            tap(ui, null, "TMCPrint (in 2");
-            Thread.sleep(3000);
-            tap(ui, "print_button", null);
-            for (int t = 0; t < 10; t++) { // lần đầu Android hỏi có tin dịch vụ in này không
-                Thread.sleep(1000);
-                AccessibilityNodeInfo ok = search(ui, "button1", null);
-                if (ok != null) ok.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            }
-            Thread.sleep(4000);
-            boolean[] opened = new boolean[1];
-            s.onActivity(a -> opened[0] = text(a, R.id.fileName).contains(".pdf") && !text(a, R.id.fileName).startsWith("unit")
-                    || TmcPrintService.inbox(c).listFiles().length == 0);
-            android.util.Log.i("TMCTEST", "inbox " + Arrays.toString(TmcPrintService.inbox(c).list()));
-            assertTrue("tai lieu khong ve app", opened[0]);
-            assertTrue("dich vu in chua chay", TmcPrintService.received > 0);
+        ActivityScenario<MainActivity> s = ActivityScenario.launch(i);
+        Thread.sleep(3000);
+        s.onActivity(a -> {
+            ((android.widget.RadioGroup) a.findViewById(R.id.mode)).check(R.id.modeSingle);
+            a.findViewById(R.id.print).performClick();
+        });
+        tap(ui, "destination_spinner", null);
+        Thread.sleep(1500);
+        if (!windowsHave(ui, "TMCPrint (in 2")) {
+            tap(ui, null, "All printers");
+            Thread.sleep(2500);
         }
+        tap(ui, null, "TMCPrint (in 2");
+        Thread.sleep(3000);
+        tap(ui, "print_button", null);
+        String seen = "";
+        for (int t = 0; t < 25; t++) {
+            Thread.sleep(1000);
+            AccessibilityNodeInfo top = ui.getRootInActiveWindow();
+            if (top == null) continue;
+            // Lần đầu Android hỏi có tin dịch vụ in này không.
+            AccessibilityNodeInfo ok = find(top, "button1", null);
+            if (ok != null && String.valueOf(top.getPackageName()).contains("printspooler")) {
+                ok.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+            StringBuilder b = new StringBuilder().append(top.getPackageName()).append(' ');
+            dump(top, b);
+            seen = b.toString();
+            if (TmcPrintService.received > 0 && TmcPrintService.inbox(c).listFiles().length == 0
+                    && top.getPackageName().toString().equals(c.getPackageName())) break;
+        }
+        assertTrue("dich vu in chua nhan: " + seen, TmcPrintService.received > 0);
+        assertEquals("tai lieu chua duoc mo: " + seen, 0, TmcPrintService.inbox(c).listFiles().length);
+        assertTrue("app chua len truoc: " + seen, seen.startsWith(c.getPackageName()));
+        assertTrue("sai so trang: " + seen, seen.contains("3 trang"));
+        ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+        Thread.sleep(1500);
     }
 
     private static boolean windowsHave(UiAutomation ui, String text) {

@@ -671,7 +671,10 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
             tap(ui, null, "Scan mặt sau");
             tap(ui, null, "In luôn");
             Thread.sleep(3000);
-            s.onActivity(a -> assertEquals("2 trang, dùng 1 tờ giấy. In đúng kích thước thật.", text(a, R.id.summary)));
+            // Bản photo in 2 mặt: lượt đầu chỉ có 1 mặt trước, còn kiểu in thường ngày được trả lại.
+            assertTrue("photo phai in 2 mat", windowsHave(ui, "In 1 mặt?"));
+            s.onActivity(a -> assertEquals(R.id.modeSingle,
+                    ((android.widget.RadioGroup) a.findViewById(R.id.mode)).getCheckedRadioButtonId()));
             tap(ui, "button1", null);        // xác nhận in mặt trước
             Thread.sleep(1000);
             s.recreate();                    // như lúc máy tự đổi sáng/tối giữa chừng

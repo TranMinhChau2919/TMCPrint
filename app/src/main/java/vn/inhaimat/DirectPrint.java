@@ -1,6 +1,7 @@
 package vn.inhaimat;
 
 import android.content.Context;
+import android.net.Uri;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.os.Handler;
@@ -70,6 +71,34 @@ final class DirectPrint {
             once.delete();
         }
         return true;
+    }
+
+    /** Địa chỉ đang dùng được của máy in. Router cấp địa chỉ khác thì tự dò lại theo tên máy. */
+    static String reach(Context c, String url, String model, Runnable searching) throws IOException, InterruptedException {
+        try {
+            Ipp.query(url);
+            return url;
+        } catch (Ipp.Refused e) {
+            throw e;
+        } catch (IOException e) {
+            searching.run();
+            for (String found : around(c, 7000)) {
+                try {
+                    if (Ipp.query(found).name.equals(model)) return found;
+                } catch (IOException other) {
+                    // Máy khác không trả lời thì bỏ qua.
+                }
+            }
+            throw e;
+        }
+    }
+
+    /** Những chỗ máy in thường đặt dịch vụ scan. */
+    static List<String> scanUrls(String printerUrl) {
+        List<String> out = new ArrayList<>();
+        Uri u = Uri.parse(printerUrl);
+        for (int port : new int[] {80, 8080, u.getPort()}) out.add("http://" + u.getHost() + ":" + port + "/eSCL");
+        return out;
     }
 
     /** Dò trong ms mili giây, trả về địa chỉ mọi máy in thấy được. Gọi từ luồng phụ. */

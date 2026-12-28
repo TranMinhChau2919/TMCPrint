@@ -17,23 +17,29 @@ import java.util.regex.Pattern;
 final class Escl {
     private Escl() {}
 
-    /** base dạng http://192.168.1.5:80/eSCL */
-    static void scan(String base, File target) throws IOException, InterruptedException {
+    /**
+     * base dạng http://192.168.1.5:80/eSCL. region là phần mặt kính cần lấy {trái, trên, phải, dưới}, tỉ lệ 0..1.
+     * Tên file trả về ghi kèm dpi thật để sau này in ra đúng cỡ.
+     */
+    static File scan(String base, File dir, int want, boolean gray, float[] region) throws IOException, InterruptedException {
         HttpURLConnection c = open(base + "/ScannerCapabilities");
         if (c.getResponseCode() != 200) throw new IOException("Máy không hỗ trợ scan qua Wi-Fi (HTTP " + c.getResponseCode() + ")");
         String caps = text(c.getInputStream());
         int w = Math.min(2480, max(caps, "MaxWidth", 2480)), h = Math.min(3508, max(caps, "MaxHeight", 3508));
+        int dpi = resolution(caps, want);
+        String mode = gray && caps.contains("Grayscale8") ? "Grayscale8" : "RGB24";
         String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
                 + "<scan:ScanSettings xmlns:pwg=\"http://www.pwg.org/schemas/2010/12/sm\""
                 + " xmlns:scan=\"http://schemas.hp.com/imaging/escl/2011/05/03\">"
                 + "<pwg:Version>2.0</pwg:Version><pwg:ScanRegions><pwg:ScanRegion>"
                 + "<pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits>"
-                + "<pwg:XOffset>0</pwg:XOffset><pwg:YOffset>0</pwg:YOffset>"
-                + "<pwg:Width>" + w + "</pwg:Width><pwg:Height>" + h + "</pwg:Height>"
+                + "<pwg:XOffset>" + Math.round(region[0] * w) + "</pwg:XOffset><pwg:YOffset>" + Math.round(region[1] * h) + "</pwg:YOffset>"
+                + "<pwg:Width>" + Math.round((region[2] - region[0]) * w) + "</pwg:Width>"
+                + "<pwg:Height>" + Math.round((region[3] - region[1]) * h) + "</pwg:Height>"
                 + "</pwg:ScanRegion></pwg:ScanRegions><pwg:InputSource>Platen</pwg:InputSource>"
                 + "<pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat><scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt>"
-                + "<scan:ColorMode>RGB24</scan:ColorMode><scan:XResolution>300</scan:XResolution>"
-                + "<scan:YResolution>300</scan:YResolution></scan:ScanSettings>";
+                + "<scan:ColorMode>" + mode + "</scan:ColorMode><scan:XResolution>" + dpi + "</scan:XResolution>"
+                + "<scan:YResolution>" + dpi + "</scan:YResolution></scan:ScanSettings>";
         byte[] body = xml.getBytes(StandardCharsets.UTF_8);
         int code = 0;
         String job = null;
@@ -62,11 +68,12 @@ final class Escl {
             c = open(next);
             code = c.getResponseCode();
             if (code == 200) {
+                File target = File.createTempFile("glass", "-" + dpi + "dpi.jpg", dir);
                 try (InputStream in = c.getInputStream()) {
                     Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 }
                 finish(next);
-                return;
+                return target;
             }
             c.disconnect();
             if (code != 503) throw new IOException("Scan không thành công (HTTP " + code + ")");
@@ -93,6 +100,18 @@ final class Escl {
         c.setReadTimeout(90000);
         c.setInstanceFollowRedirects(false);
         return c;
+    }
+
+    /** Mức gần nhất không thấp hơn mức muốn có mà máy hỗ trợ. */
+    static int resolution(String caps, int want) {
+        int best = 0, top = 0;
+        Matcher m = Pattern.compile("<scan:XResolution>(\\d+)<").matcher(caps);
+        while (m.find()) {
+            int v = Integer.parseInt(m.group(1));
+            top = Math.max(top, v);
+            if (v >= want && (best == 0 || v < best)) best = v;
+        }
+        return best > 0 ? best : top > 0 ? top : Math.max(want, 100);
     }
 
     private static int max(String xml, String tag, int fallback) {

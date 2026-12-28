@@ -37,11 +37,29 @@ final class JpegPdfWriter {
         names.setLength(0);
     }
 
-    /** x, y là góc dưới-trái của ảnh theo hệ toạ độ PDF. */
     void addImage(byte[] jpeg, int pxW, int pxH, double x, double y, double w, double h) throws IOException {
+        addImage(jpeg, pxW, pxH, 3, x, y, w, h);
+    }
+
+    /** {rộng, cao, số kênh màu} đọc từ dữ liệu JPEG, null nếu không đọc được. */
+    static int[] info(byte[] j) {
+        int i = 2;
+        while (i + 9 < j.length && (j[i] & 255) == 0xFF) {
+            int tag = j[i + 1] & 255, len = (j[i + 2] & 255) << 8 | j[i + 3] & 255;
+            if (tag >= 0xC0 && tag <= 0xCF && tag != 0xC4 && tag != 0xC8 && tag != 0xCC) {
+                int h = (j[i + 5] & 255) << 8 | j[i + 6] & 255, w = (j[i + 7] & 255) << 8 | j[i + 8] & 255, n = j[i + 9] & 255;
+                return w > 0 && h > 0 && (n == 1 || n == 3) ? new int[] {w, h, n} : null;
+            }
+            i += 2 + len;
+        }
+        return null;
+    }
+
+    /** x, y là góc dưới-trái của ảnh theo hệ toạ độ PDF. */
+    void addImage(byte[] jpeg, int pxW, int pxH, int channels, double x, double y, double w, double h) throws IOException {
         int img = begin();
         text("<< /Type /XObject /Subtype /Image /Width " + pxW + " /Height " + pxH
-                + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length "
+                + " /ColorSpace " + (channels == 1 ? "/DeviceGray" : "/DeviceRGB") + " /BitsPerComponent 8 /Filter /DCTDecode /Length "
                 + jpeg.length + " >>\nstream\n");
         raw(jpeg);
         text("\nendstream\nendobj\n");

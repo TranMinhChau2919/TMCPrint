@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:id="@+id/glassRoot" android:layout_width="match_parent" android:layout_height="match_parent" android:gravity="center_vertical" android:orientation="vertical">
+<FrameLayout android:id="@+id/glassStage" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:background="?attr/colorSurfaceContainerHigh">
+<TextView android:id="@+id/glassEmpty" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="center" android:gravity="center" android:padding="24dp" android:text="Ảnh xem trước sẽ hiện ở đây" android:textColor="?attr/colorOnSurfaceVariant" android:textSize="16sp" />
+<vn.inhaimat.CornerView android:id="@+id/glassArea" android:layout_width="match_parent" android:layout_height="match_parent" />
+<ImageView android:id="@+id/glassImage" android:layout_width="match_parent" android:layout_height="match_parent" android:padding="12dp" android:scaleType="fitCenter" android:contentDescription="Trang vừa scan" />
+<ProgressBar android:id="@+id/glassBusy" android:layout_width="64dp" android:layout_height="64dp" android:layout_gravity="center" android:visibility="gone" />
+</FrameLayout>
+<LinearLayout android:id="@+id/glassPanel" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
+<TextView android:id="@+id/glassTitle" style="@style/Head" />
+<LinearLayout android:id="@+id/glassOptions" style="@style/Column" android:layout_marginTop="8dp">
+<com.google.android.material.button.MaterialButtonToggleGroup android:id="@+id/glassDpi" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" app:singleSelection="true" app:selectionRequired="true" app:checkedButton="@+id/dpi300">
+<Button android:id="@+id/dpi150" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="150 dpi" />
+<Button android:id="@+id/dpi300" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="300 dpi" />
+<Button android:id="@+id/dpi600" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="600 dpi" />
+</com.google.android.material.button.MaterialButtonToggleGroup>
+<com.google.android.material.button.MaterialButtonToggleGroup android:id="@+id/glassColor" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" app:singleSelection="true" app:selectionRequired="true" app:checkedButton="@+id/colorFull">
+<Button android:id="@+id/colorFull" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Màu" />
+<Button android:id="@+id/colorGray" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Đen trắng" />
+</com.google.android.material.button.MaterialButtonToggleGroup>
+</LinearLayout>
+<Button android:id="@+id/glassPreview" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:layout_marginTop="8dp" android:text="Xem trước" />
+<Button android:id="@+id/glassScan" style="@style/Widget.Material3.Button" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp"  android:text="Scan" />
+<Button android:id="@+id/glassAgain" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp" android:layout_marginTop="8dp" android:text="Scan lại" />
+<Button android:id="@+id/glassNext" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp"  android:text="Trang tiếp" />
+<Button android:id="@+id/glassDone" style="@style/Widget.Material3.Button" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="52dp"  android:text="Xong" />
+</LinearLayout>
+</LinearLayout>

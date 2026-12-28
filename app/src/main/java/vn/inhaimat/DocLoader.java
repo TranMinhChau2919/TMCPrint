@@ -29,6 +29,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Mọi nguồn (PDF, ảnh, trang in thử) đều quy về một file PDF trong cache. */
 final class DocLoader {
@@ -201,6 +203,19 @@ final class DocLoader {
         try (OutputStream out = new BufferedOutputStream(new FileOutputStream(f))) {
             JpegPdfWriter w = new JpegPdfWriter(out);
             for (Uri u : uris) {
+                // Ảnh từ mặt kính máy in: chép thẳng dữ liệu, giữ đủ nét và đúng cỡ thật.
+                Matcher m = Pattern.compile("-(\\d+)dpi\\.jpg$").matcher(String.valueOf(u.getPath()));
+                if ("file".equals(u.getScheme()) && m.find()) {
+                    byte[] raw = Files.readAllBytes(new File(u.getPath()).toPath());
+                    int[] size = JpegPdfWriter.info(raw);
+                    if (size != null) {
+                        double pt = 72.0 / Integer.parseInt(m.group(1));
+                        w.beginPage(size[0] * pt, size[1] * pt);
+                        w.addImage(raw, size[0], size[1], size[2], 0, 0, size[0] * pt, size[1] * pt);
+                        w.endPage();
+                        continue;
+                    }
+                }
                 // ImageDecoder tự xoay ảnh theo EXIF.
                 Bitmap src = ImageDecoder.decodeBitmap(
                         "file".equals(u.getScheme()) ? ImageDecoder.createSource(new File(u.getPath()))

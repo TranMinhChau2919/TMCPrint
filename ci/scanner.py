@@ -16,7 +16,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         global asked, done
         if self.path == '/eSCL/ScannerCapabilities':
-            return self.send(200, b'<scan:MaxWidth>2550</scan:MaxWidth><scan:MaxHeight>3508</scan:MaxHeight>')
+            return self.send(200, b'<scan:MaxWidth>2550</scan:MaxWidth><scan:MaxHeight>3508</scan:MaxHeight><scan:XResolution>100</scan:XResolution><scan:XResolution>300</scan:XResolution><scan:XResolution>600</scan:XResolution>')
         if self.path == '/eSCL/ScanJobs/7/NextDocument':
             asked += 1
             if asked == 1: return self.send(503)

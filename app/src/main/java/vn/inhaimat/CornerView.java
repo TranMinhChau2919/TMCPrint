@@ -22,6 +22,7 @@ public class CornerView extends View {
     private float[] corners = new float[8];
     private float scale = 1, lastX, lastY;
     private int active = -1;
+    private boolean rectangle;
 
     public CornerView(Context c, AttributeSet a) {
         super(c, a);
@@ -29,6 +30,11 @@ public class CornerView extends View {
         line.setStrokeWidth(2.5f * dp);
         line.setColor(0xFF00C2A0);
         knob.setColor(0xFF00C2A0);
+    }
+
+    /** Kéo một góc thì các góc kề đi theo, luôn là hình chữ nhật. */
+    void keepRectangle() {
+        rectangle = true;
     }
 
     void set(Bitmap b, float[] q) {
@@ -96,6 +102,10 @@ public class CornerView extends View {
                     int i = 2 * active;
                     corners[i] = Math.max(0, Math.min(bitmap.getWidth(), corners[i] + (e.getX() - lastX) / scale));
                     corners[i + 1] = Math.max(0, Math.min(bitmap.getHeight(), corners[i + 1] + (e.getY() - lastY) / scale));
+                    if (rectangle) {
+                        corners[2 * (3 - active)] = corners[i];        // góc cùng cạnh dọc
+                        corners[2 * (active ^ 1) + 1] = corners[i + 1]; // góc cùng cạnh ngang
+                    }
                 }
                 break;
             default:

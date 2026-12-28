@@ -3,9 +3,9 @@ package vn.inhaimat;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
-import android.content.IntentSender;
 import android.content.SharedPreferences;
 import android.Manifest;
+import android.content.res.Configuration;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -37,12 +37,10 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.app.AppCompatDelegate;
 
+import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.google.android.material.button.MaterialButtonToggleGroup;
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions;
-import com.google.mlkit.vision.documentscanner.GmsDocumentScanning;
-import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -67,7 +65,7 @@ public class MainActivity extends AppCompatActivity {
     private static final int PICK_IMAGES = 2;
     private static final int PICK_MORE = 3;
     private static final int SAVE_PDF = 4;
-    private static final int SCAN_GOOGLE = 5;
+    private static final int SCAN_GLASS = 5;
     private static final int SCAN_OWN = 6;
     private static final int SCAN_CARD = 7;
     private static final int EDIT_PAGES = 8;
@@ -87,7 +85,6 @@ public class MainActivity extends AppCompatActivity {
     private DocLoader.Doc measuring;
     private ArrayList<Job> queue = new ArrayList<>();
     private Next afterLoad; // chạy một lần khi mở xong tài liệu
-    private ArrayList<Uri> glassPages; // đã scan bằng mặt kính, đang chờ người dùng chọn
     private List<Uri> newScan;         // đang hỏi ghép hay mở riêng
     private int copySides;  // 0: scan, 1 hoặc 2: photo mấy mặt
     private AlertDialog dialog;
@@ -97,6 +94,7 @@ public class MainActivity extends AppCompatActivity {
     private Button print, printBack, save, resume, printer, addFiles;
     private RadioGroup mode, binding;
     private MaterialButtonToggleGroup nup, paper;
+    private BottomNavigationView nav;
     private EditText range, copies;
     private final Map<String, CompoundButton> switches = new LinkedHashMap<>();
     private CompoundButton margin, newSheet, gutter, numbers, gray, saveInk, reverse, rotate, direct, crop;
@@ -143,7 +141,6 @@ public class MainActivity extends AppCompatActivity {
         ArrayList<Job> queue;
         Next afterLoad;
         int copySides;
-        ArrayList<Uri> glassPages;
         List<Uri> newScan;
     }
 
@@ -222,7 +219,19 @@ public class MainActivity extends AppCompatActivity {
         switches.put("saveInk", saveInk);
         switches.put("crop", crop);
 
-        findViewById(R.id.scan).setOnClickListener(v -> chooseScan());
+        nav = findViewById(R.id.nav);
+        nav.setOnItemSelectedListener(i -> {
+            showTab(i.getItemId());
+            return true;
+        });
+        findViewById(R.id.optionsLine).setOnClickListener(v -> nav.setSelectedItemId(R.id.tabSettings));
+        findViewById(R.id.scanCamera).setOnClickListener(v ->
+                startActivityForResult(new Intent(this, CaptureActivity.class), SCAN_OWN));
+        findViewById(R.id.scanGlass).setOnClickListener(v -> {
+            copySides = 0;
+            scanGlass();
+        });
+        arrange(getResources().getConfiguration());
         findViewById(R.id.card).setOnClickListener(v -> startActivityForResult(
                 new Intent(this, CaptureActivity.class).putExtra(CaptureActivity.CARD, true), SCAN_CARD));
         findViewById(R.id.photo).setOnClickListener(v -> choosePhoto());
@@ -274,6 +283,10 @@ public class MainActivity extends AppCompatActivity {
         newSheet.setOnCheckedChangeListener((v, on) -> refresh());
         crop.setOnCheckedChangeListener((v, on) -> refresh());
         paper.addOnButtonCheckedListener((g, id, on) -> refresh());
+        binding.setOnCheckedChangeListener((g, id) -> refresh());
+        for (CompoundButton b : new CompoundButton[] {margin, gutter, numbers, gray, saveInk}) {
+            b.setOnCheckedChangeListener((v, on) -> refresh());
+        }
         copies.addTextChangedListener(new AfterText(t -> refresh()));
         range.addTextChangedListener(new AfterText(t -> refresh()));
 
@@ -288,7 +301,6 @@ public class MainActivity extends AppCompatActivity {
             copySides = kept.copySides;
             if (kept.doc != null) showDoc(kept.doc);
             if (kept.waitingFlip != null) askFlip(kept.waitingFlip);
-            else if (kept.glassPages != null) askAfterGlass(kept.glassPages);
             else if (kept.newScan != null) addScan(kept.newScan);
         }
 
@@ -346,7 +358,51 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onPostCreate(Bundle state) {
         super.onPostCreate(state);
+        showTab(nav.getSelectedItemId());
         refresh(); // các lựa chọn vừa được khôi phục
+    }
+
+    private void showTab(int id) {
+        visible(findViewById(R.id.panePrint), id == R.id.tabPrint);
+        visible(findViewById(R.id.paneScan), id == R.id.tabScan);
+        visible(findViewById(R.id.paneTools), id == R.id.tabTools);
+        visible(findViewById(R.id.paneSettings), id == R.id.tabSettings);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        arrange(c);
+    }
+
+    /** Màn hình rộng thì xếp hai cột cho kín, hẹp thì một cột. */
+    private void arrange(Configuration c) {
+        boolean wide = c.screenWidthDp >= 720;
+        int gap = Math.round(12 * getResources().getDisplayMetrics().density);
+        for (int id : new int[] {R.id.columnsPrint, R.id.columnsScan, R.id.columnsTools, R.id.columnsSettings}) {
+            LinearLayout box = findViewById(id);
+            box.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            for (int i = 0; i < box.getChildCount(); i++) {
+                LinearLayout.LayoutParams p = wide ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1)
+                        : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                if (wide && i > 0) p.setMarginStart(gap);
+                box.getChildAt(i).setLayoutParams(p);
+            }
+        }
+    }
+
+    /** Một dòng cho biết tuỳ chọn nào trong Cài đặt đang ảnh hưởng tới bản in. */
+    private String activeOptions() {
+        List<String> on = new ArrayList<>();
+        if (paper.getCheckedButtonId() == R.id.paperA5) on.add("giấy A5");
+        if (binding.getCheckedRadioButtonId() == R.id.bindCalendar && !booklet()) on.add("lật như lịch");
+        if (!margin.isChecked()) on.add("không thu nhỏ");
+        if (crop.isChecked()) on.add("cắt lề");
+        if (gutter.isChecked() && !booklet()) on.add("chừa gáy");
+        if (numbers.isChecked()) on.add("số trang");
+        if (gray.isChecked()) on.add("đen trắng");
+        if (saveInk.isChecked()) on.add("tiết kiệm mực");
+        return on.isEmpty() ? "Tuỳ chọn khác: mặc định" : "Đang bật: " + String.join(", ", on);
     }
 
     @Override
@@ -359,7 +415,6 @@ public class MainActivity extends AppCompatActivity {
         k.queue = queue;
         k.afterLoad = afterLoad;
         k.copySides = copySides;
-        k.glassPages = glassPages;
         k.newScan = newScan;
         return k;
     }
@@ -407,24 +462,21 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SCAN_GLASS) { // màn hình scan có thể vừa tìm được địa chỉ mới của máy
+            profiles = new Profiles(getSharedPreferences("printer", MODE_PRIVATE));
+            showPrinter();
+            if (result == GlassActivity.FIND) findScanner();
+        }
         if (result != RESULT_OK || data == null) return;
         if (request == SAVE_PDF) {
             writePdf(data.getData());
             return;
         }
-        if (request == SCAN_GOOGLE) {
-            GmsDocumentScanningResult scan = GmsDocumentScanningResult.fromActivityResultIntent(data);
-            List<Uri> found = new ArrayList<>();
-            if (scan != null && scan.getPages() != null) {
-                for (GmsDocumentScanningResult.Page p : scan.getPages()) found.add(p.getImageUri());
-            }
-            addScan(found);
-            return;
-        }
-        if (request == SCAN_OWN) {
+        if (request == SCAN_OWN || request == SCAN_GLASS) {
             List<Uri> found = new ArrayList<>();
             for (String p : data.getStringArrayListExtra(CaptureActivity.PAGES)) found.add(Uri.fromFile(new File(p)));
-            addScan(found);
+            if (request == SCAN_GLASS && copySides > 0) printCopy(found);
+            else addScan(found);
             return;
         }
         if (request == EDIT_PAGES || request == OPEN_NOTEBOOK) {
@@ -506,6 +558,7 @@ public class MainActivity extends AppCompatActivity {
                 onLive(a -> {
                     a.nup.check(R.id.nup1);
                     a.range.setText("");
+                    a.nav.setSelectedItemId(R.id.tabPrint);
                     a.showDoc(d);
                     a.refresh();
                 });
@@ -538,6 +591,7 @@ public class MainActivity extends AppCompatActivity {
                 d.exact = exact;
                 onLive(a -> {
                     a.range.setText("");
+                    a.nav.setSelectedItemId(R.id.tabPrint);
                     a.showDoc(d);
                     a.refresh();
                 });
@@ -573,6 +627,7 @@ public class MainActivity extends AppCompatActivity {
                 DocLoader.Doc d = DocLoader.load(this, before, uris, title, password);
                 onLive(a -> {
                     a.clearInbox(uris);
+                    a.nav.setSelectedItemId(R.id.tabPrint);
                     a.showDoc(d);
                     if (!append && a.range.length() > 0) a.range.setText("");
                     a.refresh();
@@ -613,7 +668,7 @@ public class MainActivity extends AppCompatActivity {
         thumb.setImageBitmap(d.thumb);
         thumb.setVisibility(View.VISIBLE);
         addFiles.setVisibility(View.VISIBLE);
-        findViewById(R.id.pages).setVisibility(View.VISIBLE);
+        findViewById(R.id.pages).setEnabled(true);
     }
 
     // ---- Tuỳ chọn ----
@@ -649,12 +704,8 @@ public class MainActivity extends AppCompatActivity {
         print.setText(manual ? "In mặt trước" : "In");
         visible(printBack, manual);
         visible(findViewById(R.id.bookHint), book);
-        visible(findViewById(R.id.bindingTitle), !book);
-        visible(binding, !book);
-        visible(gutter, !book);
-        visible(newSheet, !book && doc != null && doc.parts.size() > 1);
+        ((Button) findViewById(R.id.optionsLine)).setText(activeOptions());
         boolean exact = doc != null && doc.exact;
-        visible(crop, !exact);
         visible(copies, directOn());
         visible(findViewById(R.id.copiesTitle), directOn());
         measureCrop();
@@ -933,7 +984,14 @@ public class MainActivity extends AppCompatActivity {
             String error = null;
             int id = -1;
             try {
-                String at = reach(url, model, () -> main.post(() -> wait.setMessage("Máy in không ở địa chỉ cũ, đang tìm lại…")));
+                String at = DirectPrint.reach(this, url, model,
+                        () -> main.post(() -> wait.setMessage("Máy in không ở địa chỉ cũ, đang tìm lại…")));
+                if (!at.equals(url)) {
+                    onLive(a -> {
+                        for (Profiles.Printer p : a.profiles.list) if (p.url.equals(url)) p.url = at;
+                        a.profiles.save();
+                    });
+                }
                 id = DirectPrint.print(at, j.layout, sides, duplex, j.copies, forceDpi, title, getCacheDir(), stop::get,
                         n -> main.post(() -> wait.setMessage(n < sides.size()
                                 ? "Đang chuẩn bị mặt " + (n + 1) + "/" + sides.size()
@@ -975,38 +1033,6 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
         });
-    }
-
-    /** Địa chỉ đang dùng được của máy in. Router cấp địa chỉ khác thì tự dò lại theo tên máy và nhớ luôn. */
-    private String reach(String url, String model, Runnable searching) throws IOException, InterruptedException {
-        try {
-            Ipp.query(url);
-            return url;
-        } catch (Ipp.Refused e) {
-            throw e;
-        } catch (IOException e) {
-            searching.run();
-            for (String found : DirectPrint.around(this, 7000)) {
-                try {
-                    if (!Ipp.query(found).name.equals(model)) continue;
-                } catch (IOException other) {
-                    continue;
-                }
-                onLive(a -> {
-                    for (Profiles.Printer p : a.profiles.list) if (p.url.equals(url)) p.url = found;
-                    a.profiles.save();
-                });
-                return found;
-            }
-            throw e;
-        }
-    }
-
-    private static List<String> scanUrls(String printerUrl) {
-        List<String> out = new ArrayList<>();
-        Uri u = Uri.parse(printerUrl);
-        for (int port : new int[] {80, 8080, u.getPort()}) out.add("http://" + u.getHost() + ":" + port + "/eSCL");
-        return out;
     }
 
     /** Huỷ ở lượt mặt sau thì mặt trước đã in rồi, nên quay lại bước lật giấy. */
@@ -1424,40 +1450,18 @@ public class MainActivity extends AppCompatActivity {
 
     // ---- Scan ----
 
-    private void chooseScan() {
-        show(new MaterialAlertDialogBuilder(this)
-                .setTitle("Scan tài liệu")
-                .setItems(new String[] {"Bằng camera", "Bằng mặt kính máy in"}, (d, w) -> {
-                    copySides = 0;
-                    if (w == 0) scanCamera();
-                    else scanGlass(new ArrayList<>());
-                }));
+    private void scanGlass() {
+        Profiles.Printer p = profiles.now();
+        if (p.scanUrl.isEmpty() && p.url.isEmpty()) findScanner();
+        else startActivityForResult(new Intent(this, GlassActivity.class).putExtra(GlassActivity.COPY, copySides), SCAN_GLASS);
     }
 
-    /** Ưu tiên bộ scan của Google; máy không có dịch vụ Google thì dùng bộ scan của app. */
-    private void scanCamera() {
-        try {
-            GmsDocumentScannerOptions o = new GmsDocumentScannerOptions.Builder()
-                    .setGalleryImportAllowed(true)
-                    .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
-                    .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
-                    .build();
-            GmsDocumentScanning.getClient(o).getStartScanIntent(this)
-                    .addOnSuccessListener(sender -> {
-                        try {
-                            startIntentSenderForResult(sender, SCAN_GOOGLE, null, 0, 0, 0);
-                        } catch (IntentSender.SendIntentException e) {
-                            scanOwn();
-                        }
-                    })
-                    .addOnFailureListener(e -> scanOwn());
-        } catch (RuntimeException e) {
-            scanOwn();
-        }
-    }
-
-    private void scanOwn() {
-        startActivityForResult(new Intent(this, CaptureActivity.class), SCAN_OWN);
+    private void findScanner() {
+        findDevices(true, url -> {
+            profiles.now().scanUrl = url;
+            profiles.save();
+            scanGlass();
+        });
     }
 
     private void addScan(List<Uri> found) {
@@ -1484,101 +1488,6 @@ public class MainActivity extends AppCompatActivity {
         load(found, append, title, null);
     }
 
-    private void scanGlass(ArrayList<Uri> pages) {
-        glassPages = null;
-        Profiles.Printer p = profiles.now();
-        List<String> tries = new ArrayList<>();
-        if (!p.scanUrl.isEmpty()) {
-            tries.add(p.scanUrl);
-        } else if (!p.url.isEmpty()) {
-            tries.addAll(scanUrls(p.url));
-        }
-        if (tries.isEmpty()) findDevices(true, url -> scanGlass(pages, Collections.singletonList(url)));
-        else scanGlass(pages, tries);
-    }
-
-    private void scanGlass(ArrayList<Uri> pages, List<String> tries) {
-        Profiles.Printer p = profiles.now();
-        AlertDialog wait = new MaterialAlertDialogBuilder(this)
-                .setTitle("Đang scan trang " + (pages.size() + 1))
-                .setMessage("Đặt giấy úp lên mặt kính và đậy nắp.")
-                .setCancelable(false)
-                .show();
-        dialog = wait;
-        worker.execute(() -> {
-            String error = null;
-            try {
-                File f = File.createTempFile("glass", ".jpg", CaptureActivity.dir(this));
-                error = scanAny(p, tries, f);
-                if (error != null && !p.url.isEmpty()) { // có thể máy đã đổi địa chỉ
-                    try {
-                        String at = reach(p.url, p.model, () -> main.post(() -> wait.setMessage("Đang tìm lại máy…")));
-                        List<String> again = scanUrls(at);
-                        again.removeAll(tries);
-                        if (!again.isEmpty()) error = scanAny(p, again, f);
-                    } catch (IOException e) {
-                        // Giữ lỗi đầu tiên để báo.
-                    }
-                }
-                if (error == null) pages.add(Uri.fromFile(f));
-            } catch (Exception e) {
-                error = String.valueOf(e.getMessage());
-            }
-            String failed = error;
-            onLive(a -> {
-                if (a == this) wait.dismiss();
-                a.profiles.now().scanUrl = failed == null ? p.scanUrl : "";
-                a.profiles.save();
-                if (failed == null) {
-                    a.askAfterGlass(pages);
-                    return;
-                }
-                MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(a)
-                        .setTitle("Không scan được")
-                        .setMessage(failed)
-                        .setCancelable(pages.isEmpty())
-                        .setPositiveButton("Tìm máy scan", (d, w) ->
-                                a.findDevices(true, url -> a.scanGlass(pages, Collections.singletonList(url))))
-                        .setNegativeButton(pages.isEmpty() ? "Đóng" : "Bỏ hết", null);
-                if (!pages.isEmpty()) {
-                    b.setNeutralButton("Dùng " + pages.size() + " trang đã có", (d, w) -> a.askAfterGlass(pages));
-                }
-                a.show(b);
-            });
-        });
-    }
-
-    /** null nếu scan được, không thì lý do của lần thử cuối. */
-    private static String scanAny(Profiles.Printer p, List<String> tries, File f) throws InterruptedException {
-        String error = "Không tìm thấy máy scan";
-        for (String base : tries) {
-            try {
-                Escl.scan(base, f);
-                p.scanUrl = base;
-                return null;
-            } catch (IOException e) {
-                error = String.valueOf(e.getMessage());
-            }
-        }
-        return error;
-    }
-
-    private void askAfterGlass(ArrayList<Uri> pages) {
-        glassPages = pages;
-        if (copySides > 0) {
-            askNextCopy(pages);
-            return;
-        }
-        show(new MaterialAlertDialogBuilder(this)
-                .setTitle("Đã scan " + pages.size() + " trang")
-                .setCancelable(false)
-                .setPositiveButton("Xong", (d, w) -> {
-                    glassPages = null;
-                    addScan(pages);
-                })
-                .setNegativeButton("Scan trang nữa", (d, w) -> scanGlass(pages)));
-    }
-
     // ---- Photo ----
 
     private void choosePhoto() {
@@ -1589,26 +1498,10 @@ public class MainActivity extends AppCompatActivity {
 
     void startCopy(int sides) {
         copySides = sides;
-        scanGlass(new ArrayList<>());
-    }
-
-    private void askNextCopy(ArrayList<Uri> pages) {
-        MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this).setCancelable(false);
-        if (copySides == 2 && pages.size() % 2 == 1) {
-            b.setTitle("Xong mặt trước tờ " + (pages.size() + 1) / 2)
-                    .setMessage("Lật tờ giấy trên mặt kính sang mặt sau.")
-                    .setPositiveButton("Scan mặt sau", (d, w) -> scanGlass(pages))
-                    .setNegativeButton("Hết rồi, in luôn", (d, w) -> printCopy(pages));
-        } else {
-            b.setTitle("Đã scan " + pages.size() + " trang")
-                    .setPositiveButton("In luôn", (d, w) -> printCopy(pages))
-                    .setNegativeButton("Scan tờ nữa", (d, w) -> scanGlass(pages));
-        }
-        show(b);
+        scanGlass();
     }
 
     private void printCopy(List<Uri> pages) {
-        glassPages = null;
         toast("Đang chuẩn bị bản photo…");
         worker.execute(() -> {
             List<Uri> clean = new ArrayList<>();

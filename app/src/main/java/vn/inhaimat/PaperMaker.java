@@ -128,7 +128,7 @@ final class PaperMaker {
         b.getPixels(px, 0, w, 0, 0, w, h);
         ScanMath.levels(px);
         b.setPixels(px, 0, w, 0, 0, w, h);
-        File f = File.createTempFile("copy", ".jpg", dir);
+        File f = File.createTempFile("copy", jpeg.getName().replaceFirst("^.*?(-\\d+dpi)?\\.jpg$", "$1.jpg"), dir);
         try (OutputStream out = new FileOutputStream(f)) {
             b.compress(Bitmap.CompressFormat.JPEG, 94, out);
         }

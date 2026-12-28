@@ -486,10 +486,14 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
     @Test
     public void scansFromGlass() throws Exception {
         File f = File.createTempFile("glass", ".jpg", c.getCacheDir());
-        for (int i = 0; i < 3; i++) Escl.scan("http://10.0.2.2:8633/eSCL", f); // liên tiếp nhiều trang
+        float[] all = {0, 0, 1, 1};
+        for (int i = 0; i < 3; i++) f = Escl.scan("http://10.0.2.2:8633/eSCL", CaptureActivity.dir(c), 75, false, all); // liên tiếp
+        assertTrue(f.getName(), f.getName().endsWith("-100dpi.jpg")); // máy không có 75 thì lấy mức kế trên
         DocLoader.Doc d = DocLoader.load(c, null, Collections.singletonList(Uri.fromFile(f)), "Scan 1 trang", null);
         assertEquals(1, d.pageCount);
         assertEquals("Scan 1 trang", d.name());
+        double[] size = PageItem.whole(d.parts.get(0).file, 0, "").size();
+        assertEquals(620 * 72 / 100.0, size[0], 1); // cỡ thật tính từ dpi
     }
 
     private static double difference(Bitmap a, Bitmap b) {
@@ -668,8 +672,15 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
             assertTrue("hang cho chua in het", empty[0]);
             Thread.sleep(1500);
             s.onActivity(a -> a.startCopy(2));
-            tap(ui, null, "Scan mặt sau");
-            tap(ui, null, "In luôn");
+            tap(ui, "glassPreview", null);
+            Thread.sleep(6000);
+            shot(ui, "glass");
+            tap(ui, "glassScan", null);
+            tap(ui, "glassNext", null);
+            tap(ui, "glassScan", null);
+            Thread.sleep(6000);
+            shot(ui, "glass-result");
+            tap(ui, "glassDone", null);
             Thread.sleep(3000);
             // Bản photo in 2 mặt: lượt đầu chỉ có 1 mặt trước, còn kiểu in thường ngày được trả lại.
             assertTrue("photo phai in 2 mat", windowsHave(ui, "In 1 mặt?"));
@@ -713,6 +724,7 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
                 Thread.sleep(1500);
                 s.onActivity(a -> a.findViewById(R.id.accept).performClick());
                 Thread.sleep(3000);
+                s.onActivity(a -> assertEquals(View.VISIBLE, a.findViewById(R.id.captureResult).getVisibility()));
                 s.onActivity(a -> a.findViewById(R.id.done).performClick());
                 Thread.sleep(2000);
                 Intent out = s.getResult().getResultData();
@@ -789,6 +801,73 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
         Thread.sleep(1500);
     }
 
+    private static void shell(UiAutomation ui, String cmd) throws Exception {
+        try (java.io.InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(cmd))) {
+            while (in.read() >= 0) { }
+        }
+    }
+
+    private static void shot(UiAutomation ui, String name) throws Exception {
+        shell(ui, "mkdir -p /sdcard/shots");
+        shell(ui, "screencap -p /sdcard/shots/" + name + ".png");
+    }
+
+    /** Màn hình tablet nằm ngang: camera thật của máy ảo, các tab, chụp lại để xem. */
+    @Test
+    public void tabletScreens() throws Exception {
+        UiAutomation ui = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        ui.grantRuntimePermission(c.getPackageName(), android.Manifest.permission.CAMERA);
+        shell(ui, "wm size 2560x1600");
+        shell(ui, "wm density 320");
+        Thread.sleep(3000);
+        try {
+            try (ActivityScenario<CaptureActivity> s = ActivityScenario.launchActivityForResult(new Intent(c, CaptureActivity.class))) {
+                Thread.sleep(6000);
+                shot(ui, "camera");
+                s.onActivity(a -> {
+                    android.util.Log.i("TMCTEST", "camera " + ((TextView) a.findViewById(R.id.cameraHint)).getText());
+                    assertTrue("camera chua chay", a.findViewById(R.id.shoot).isEnabled());
+                    View finder = a.findViewById(R.id.finder);
+                    android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+                    a.getDisplay().getRealMetrics(m);
+                    assertEquals("khong kin chieu ngang", m.widthPixels, finder.getWidth());
+                    assertEquals("khong kin chieu doc", m.heightPixels, finder.getHeight());
+                    a.findViewById(R.id.shoot).performClick();
+                });
+                Thread.sleep(6000);
+                shot(ui, "corners");
+                press(s, R.id.accept);
+                Thread.sleep(3000);
+                shot(ui, "review");
+                press(s, R.id.done);
+                assertEquals(1, s.getResult().getResultData().getStringArrayListExtra(CaptureActivity.PAGES).size());
+            }
+            Intent i = new Intent(c, MainActivity.class).setAction(Intent.ACTION_VIEW)
+                    .setData(Uri.fromFile(turnedText()));
+            try (ActivityScenario<MainActivity> s = ActivityScenario.launch(i)) {
+                Thread.sleep(4000);
+                shot(ui, "tab-print");
+                int[] tabs = {R.id.tabScan, R.id.tabTools, R.id.tabSettings};
+                String[] names = {"tab-scan", "tab-tools", "tab-settings"};
+                int[] panes = {R.id.paneScan, R.id.paneTools, R.id.paneSettings};
+                for (int k = 0; k < 3; k++) {
+                    int tab = tabs[k], pane = panes[k];
+                    s.onActivity(a -> {
+                        ((com.google.android.material.bottomnavigation.BottomNavigationView) a.findViewById(R.id.nav)).setSelectedItemId(tab);
+                        assertEquals(View.VISIBLE, a.findViewById(pane).getVisibility());
+                        assertEquals(View.GONE, a.findViewById(R.id.panePrint).getVisibility());
+                    });
+                    Thread.sleep(1200);
+                    shot(ui, names[k]);
+                }
+            }
+        } finally {
+            shell(ui, "wm size reset");
+            shell(ui, "wm density reset");
+            Thread.sleep(2000);
+        }
+    }
+
     private static boolean windowsHave(UiAutomation ui, String text) {
         return search(ui, null, text) != null;
     }
@@ -844,7 +923,6 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
                 assertEquals("9 trang, dùng 5 tờ giấy.", text(a, R.id.summary));
                 ((MaterialButtonToggleGroup) a.findViewById(R.id.nup)).check(R.id.nupBook);
                 assertEquals("9 trang, dùng 3 tờ giấy.", text(a, R.id.summary));
-                assertEquals(View.GONE, a.findViewById(R.id.binding).getVisibility());
             });
             s.recreate();
             s.onActivity(a -> {

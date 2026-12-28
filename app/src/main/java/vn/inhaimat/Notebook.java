@@ -45,7 +45,7 @@ final class Notebook {
 
     static void add(Context c, PageItem question, String name) throws IOException {
         File cut = PageTools.cut(question, c.getCacheDir());
-        File kept = File.createTempFile("q", ".pdf", dir(c));
+        File kept = File.createTempFile("cau", ".pdf", dir(c));
         Files.move(cut.toPath(), kept.toPath(), StandardCopyOption.REPLACE_EXISTING);
         List<PageItem> all = list(c);
         all.add(PageItem.whole(kept, 0, name));

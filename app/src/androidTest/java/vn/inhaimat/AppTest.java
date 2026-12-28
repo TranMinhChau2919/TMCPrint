@@ -409,7 +409,7 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
         try (PDDocument d = PDDocument.load(out.get(0).file)) {
             assertTrue(new PDFTextStripper().getText(d).contains("Equation"));
         }
-        java.util.Collections.swap(items, 0, 8);
+        java.util.Collections.swap(items, 4, 8);
         assertEquals(1, PageTools.build(items, c.getCacheDir()).size());
     }
 
@@ -529,7 +529,9 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
             Thread.sleep(3000);
             s.onActivity(a -> assertEquals("2 trang, dùng 1 tờ giấy. In đúng kích thước thật.", text(a, R.id.summary)));
             tap(ui, "button1", null);        // xác nhận in mặt trước
-            tap(ui, null, "In mặt sau");     // máy in xong thì app tự nhắc lật giấy
+            Thread.sleep(20000);
+            assertTrue("chua nhac lat giay", windowsHave(ui, "Lật giấy"));
+            tap(ui, "button1", null);
         } finally {
             c.getSharedPreferences("printer", 0).edit().clear().commit();
         }

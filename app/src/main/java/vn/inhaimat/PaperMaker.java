@@ -116,6 +116,26 @@ final class PaperMaker {
         return f;
     }
 
+    /** Đưa nền giấy của bản photo về trắng để máy laser không rải chấm. */
+    static File brighten(File dir, File jpeg) throws IOException {
+        Bitmap b = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(jpeg),
+                (d, info, s) -> {
+                    d.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+                    d.setMutableRequired(true);
+                });
+        int w = b.getWidth(), h = b.getHeight();
+        int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        ScanMath.levels(px);
+        b.setPixels(px, 0, w, 0, 0, w, h);
+        File f = File.createTempFile("copy", ".jpg", dir);
+        try (OutputStream out = new FileOutputStream(f)) {
+            b.compress(Bitmap.CompressFormat.JPEG, 94, out);
+        }
+        b.recycle();
+        return f;
+    }
+
     /** Trang so độ nét: chữ nhiều cỡ, nét mảnh, thước 10 cm. */
     static File sharpness(File dir) throws IOException {
         File f = File.createTempFile("doc", ".pdf", dir);

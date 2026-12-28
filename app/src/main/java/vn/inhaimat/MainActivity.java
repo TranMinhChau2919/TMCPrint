@@ -70,6 +70,8 @@ public class MainActivity extends AppCompatActivity {
     private static final int SCAN_GOOGLE = 5;
     private static final int SCAN_OWN = 6;
     private static final int SCAN_CARD = 7;
+    private static final int EDIT_PAGES = 8;
+    private static final int OPEN_NOTEBOOK = 9;
     private static final int[] MODES = {R.id.modeManual, R.id.modeAuto, R.id.modeSingle};
     private static final int[] NUPS = {R.id.nup1, R.id.nup2, R.id.nup4, R.id.nupBook};
     private static final int[] BINDINGS = {R.id.bindBook, R.id.bindCalendar};
@@ -83,6 +85,9 @@ public class MainActivity extends AppCompatActivity {
     private Job saveJob;     // đang chờ chọn nơi lưu
     private boolean saving, takingInbox;
     private DocLoader.Doc measuring;
+    private ArrayList<Job> queue = new ArrayList<>();
+    private Next afterLoad; // chạy một lần khi mở xong tài liệu
+    private int copySides;  // 0: scan, 1 hoặc 2: photo mấy mặt
     private AlertDialog dialog;
 
     private TextView fileName, fileInfo, summary;
@@ -106,6 +111,14 @@ public class MainActivity extends AppCompatActivity {
         List<PrintPlan.Side> fronts;
         List<PrintPlan.Side> backs;
         boolean test;
+        boolean manual;
+        boolean quiet;  // đã xác nhận ở hàng chờ, khỏi hỏi lại
+        String label = "";
+        Next then;      // việc cần làm khi in xong
+
+        void done() {
+            if (then != null) then.run();
+        }
 
         /** Cùng cài đặt, chỉ khác những mặt cần in. */
         Job with(List<PrintPlan.Side> newFronts, List<PrintPlan.Side> newBacks) {
@@ -125,6 +138,7 @@ public class MainActivity extends AppCompatActivity {
         DocLoader.Doc doc;
         Job waitingFlip;
         Job saveJob;
+        ArrayList<Job> queue;
     }
 
     private interface Next { void run(); }
@@ -191,6 +205,13 @@ public class MainActivity extends AppCompatActivity {
         findViewById(R.id.scan).setOnClickListener(v -> chooseScan());
         findViewById(R.id.card).setOnClickListener(v -> startActivityForResult(
                 new Intent(this, CaptureActivity.class).putExtra(CaptureActivity.CARD, true), SCAN_CARD));
+        findViewById(R.id.photo).setOnClickListener(v -> choosePhoto());
+        findViewById(R.id.notebook).setOnClickListener(v -> startActivityForResult(
+                new Intent(this, PagesActivity.class).putExtra(PagesActivity.NOTEBOOK, true), OPEN_NOTEBOOK));
+        findViewById(R.id.pages).setOnClickListener(v -> openPages());
+        thumb.setOnClickListener(v -> openPages());
+        findViewById(R.id.queueAdd).setOnClickListener(v -> addToQueue());
+        findViewById(R.id.queue).setOnClickListener(v -> showQueue());
         findViewById(R.id.ruled).setOnClickListener(v -> chooseRuled());
         findViewById(R.id.fromApps).setOnClickListener(v -> explainFromApps());
         findViewById(R.id.presets).setOnClickListener(v -> choosePreset());
@@ -242,6 +263,7 @@ public class MainActivity extends AppCompatActivity {
         if (last instanceof Kept) {
             Kept kept = (Kept) last;
             saveJob = kept.saveJob;
+            queue = kept.queue;
             if (kept.doc != null) showDoc(kept.doc);
             if (kept.waitingFlip != null) askFlip(kept.waitingFlip);
         }
@@ -282,6 +304,7 @@ public class MainActivity extends AppCompatActivity {
         k.doc = doc;
         k.waitingFlip = waitingFlip;
         k.saveJob = saveJob;
+        k.queue = queue;
         return k;
     }
 
@@ -345,6 +368,11 @@ public class MainActivity extends AppCompatActivity {
             List<Uri> found = new ArrayList<>();
             for (String p : data.getStringArrayListExtra(CaptureActivity.PAGES)) found.add(Uri.fromFile(new File(p)));
             addScan(found);
+            return;
+        }
+        if (request == EDIT_PAGES || request == OPEN_NOTEBOOK) {
+            loadParts(data.getStringArrayExtra(PagesActivity.FILES), data.getStringArrayExtra(PagesActivity.NAMES),
+                    request == EDIT_PAGES && doc != null && doc.exact);
             return;
         }
         if (request == SCAN_CARD) {
@@ -422,6 +450,38 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private void openPages() {
+        if (doc == null) return;
+        int n = doc.parts.size();
+        String[] files = new String[n], names = new String[n];
+        int[] counts = new int[n];
+        for (int i = 0; i < n; i++) {
+            files[i] = doc.parts.get(i).file.getPath();
+            names[i] = doc.parts.get(i).name;
+            counts[i] = doc.parts.get(i).pageCount;
+        }
+        startActivityForResult(new Intent(this, PagesActivity.class).putExtra(PagesActivity.FILES, files)
+                .putExtra(PagesActivity.NAMES, names).putExtra(PagesActivity.COUNTS, counts), EDIT_PAGES);
+    }
+
+    /** Nhận lại tài liệu từ màn hình sắp xếp trang hoặc sổ câu sai. */
+    private void loadParts(String[] files, String[] names, boolean exact) {
+        worker.execute(() -> {
+            try {
+                DocLoader.Doc d = new DocLoader.Doc();
+                for (int i = 0; i < files.length; i++) DocLoader.append(d, new File(files[i]), names[i]);
+                d.exact = exact;
+                main.post(() -> {
+                    range.setText("");
+                    showDoc(d);
+                    refresh();
+                });
+            } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                main.post(() -> message("Không mở được tài liệu", String.valueOf(e.getMessage())));
+            }
+        });
+    }
+
     private void askPassword(List<Uri> uris, boolean append, String title, String name, boolean wrong) {
         EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -447,12 +507,16 @@ public class MainActivity extends AppCompatActivity {
                     showDoc(d);
                     if (!append && range.length() > 0) range.setText("");
                     refresh();
+                    Next n = afterLoad;
+                    afterLoad = null;
+                    if (n != null) n.run();
                 });
             } catch (Exception | OutOfMemoryError e) {
                 main.post(() -> {
                     if (doc == null) fileInfo.setText("Chưa mở được tài liệu nào.");
                     else showDoc(doc);
                     refresh();
+                    afterLoad = null;
                     clearInboxUnlessLocked(uris, e);
                     if (e instanceof DocLoader.NeedPassword) askPassword(uris, append, title, e.getMessage(), password != null);
                     else message("Không mở được file", String.valueOf(e.getMessage()));
@@ -481,6 +545,7 @@ public class MainActivity extends AppCompatActivity {
         thumb.setImageBitmap(d.thumb);
         thumb.setVisibility(View.VISIBLE);
         addFiles.setVisibility(View.VISIBLE);
+        findViewById(R.id.pages).setVisibility(View.VISIBLE);
     }
 
     // ---- Tuỳ chọn ----
@@ -507,6 +572,7 @@ public class MainActivity extends AppCompatActivity {
         printBack.setEnabled(on);
         resume.setEnabled(on);
         save.setEnabled(on && !saving);
+        findViewById(R.id.queueAdd).setEnabled(on);
     }
 
     private void refresh() {
@@ -524,6 +590,9 @@ public class MainActivity extends AppCompatActivity {
         visible(copies, directOn());
         visible(findViewById(R.id.copiesTitle), directOn());
         measureCrop();
+        Button line = findViewById(R.id.queue);
+        visible(line, !queue.isEmpty());
+        line.setText("Hàng chờ in (" + queue.size() + ")");
         boolean ok = false;
         if (doc == null) {
             summary.setText("Chọn tài liệu để bắt đầu.");
@@ -598,6 +667,7 @@ public class MainActivity extends AppCompatActivity {
         Job j = new Job();
         j.layout = l;
         j.pages = pages.size();
+        j.manual = is(R.id.modeManual);
         j.sides = book ? PrintPlan.booklet(pages)
                 : PrintPlan.sides(pages, doc.starts(), l.nUp, newSheet.isChecked(), !single);
         if (is(R.id.modeAuto)) {
@@ -634,21 +704,70 @@ public class MainActivity extends AppCompatActivity {
     private void startPrint(boolean backOnly) {
         Job j = jobOrToast();
         if (j == null) return;
-        if (!is(R.id.modeManual)) send(j, j.sides, j.layout.doc.name(), () -> {});
-        else if (backOnly) printBacks(j);
-        else printFronts(j, j.sides.size() > 1);
+        if (backOnly) printBacks(j);
+        else start(j);
+    }
+
+    private void start(Job j) {
+        if (j.manual) printFronts(j, j.sides.size() > 1);
+        else send(j, j.sides, j.layout.doc.name(), j::done);
+    }
+
+    // ---- Hàng chờ ----
+
+    private void addToQueue() {
+        Job j = jobOrToast();
+        if (j == null) return;
+        j.label = j.layout.doc.name() + ", " + sheets(j) * j.copies + " tờ";
+        queue.add(j);
+        refresh();
+        toast("Đã thêm. Mở file khác rồi thêm tiếp, hoặc bấm Hàng chờ in.");
+    }
+
+    private void showQueue() {
+        String[] names = new String[queue.size()];
+        for (int i = 0; i < names.length; i++) names[i] = (i + 1) + ". " + queue.get(i).label;
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle("Hàng chờ, chạm để bỏ bớt")
+                .setItems(names, (d, i) -> {
+                    queue.remove(i);
+                    refresh();
+                    if (!queue.isEmpty()) showQueue();
+                })
+                .setNegativeButton("Xoá hết", (d, w) -> {
+                    queue.clear();
+                    refresh();
+                })
+                .setPositiveButton("In lần lượt", (d, w) -> runQueue()));
+    }
+
+    /** Lỗi hoặc bấm huỷ giữa chừng thì dừng, file chưa in xong vẫn nằm trong hàng chờ. */
+    private void runQueue() {
+        if (queue.isEmpty()) {
+            toast("Đã in hết hàng chờ");
+            return;
+        }
+        Job j = queue.get(0);
+        j.quiet = true;
+        j.then = () -> {
+            queue.remove(j);
+            refresh();
+            runQueue();
+        };
+        start(j);
     }
 
     private void printFronts(Job j, boolean hasBack) {
         send(j, j.fronts, j.layout.doc.name() + " - mặt trước", () -> {
             if (hasBack) askFlip(j);
+            else j.done();
         });
     }
 
     private void askFlip(Job j) {
         waitingFlip = j;
         show(new MaterialAlertDialogBuilder(this)
-                .setTitle("Lật giấy")
+                .setTitle(j.quiet ? "Lật giấy: " + j.layout.doc.name() : "Lật giấy")
                 .setMessage("1. Chờ máy in xong mặt trước.\n\n"
                         + "2. Lấy đủ " + j.backs.size() * j.copies + " tờ ra, giữ đúng thứ tự.\n\n"
                         + "3. Đặt lại vào khay sao cho mặt trắng được in"
@@ -669,6 +788,7 @@ public class MainActivity extends AppCompatActivity {
     private void printBacks(Job j) {
         send(j, j.backs, j.layout.doc.name() + " - mặt sau", () -> {
             if (j.test) askNumbers();
+            else j.done();
         });
     }
 
@@ -711,6 +831,10 @@ public class MainActivity extends AppCompatActivity {
 
     private void askDirect(Job j, List<PrintPlan.Side> sides, String title, Next next) {
         Profiles.Printer p = profiles.now();
+        if (j.quiet) {
+            sendDirect(j, sides, title, next, p.forceDpi);
+            return;
+        }
         show(new MaterialAlertDialogBuilder(this)
                 .setTitle("In " + sides.size() * j.copies + " mặt?")
                 .setMessage(p.model + "\nIn trực tiếp, đen trắng, " + dpi(p) + " dpi, giấy "
@@ -1185,6 +1309,7 @@ public class MainActivity extends AppCompatActivity {
         show(new MaterialAlertDialogBuilder(this)
                 .setTitle("Scan tài liệu")
                 .setItems(new String[] {"Bằng camera", "Bằng mặt kính máy in"}, (d, w) -> {
+                    copySides = 0;
                     if (w == 0) scanCamera();
                     else scanGlass(new ArrayList<>());
                 }));
@@ -1219,6 +1344,8 @@ public class MainActivity extends AppCompatActivity {
     private void addScan(List<Uri> found) {
         if (found.isEmpty()) return;
         String title = "Scan " + found.size() + " trang";
+        // Scan nhiều trang thì mở luôn màn hình sắp xếp để sửa.
+        afterLoad = found.size() > 1 ? this::openPages : null;
         if (doc == null || doc.exact) {
             load(found, false, title, null);
             return;
@@ -1275,6 +1402,10 @@ public class MainActivity extends AppCompatActivity {
                 wait.dismiss();
                 if (failed == null) {
                     profiles.save();
+                    if (copySides > 0) {
+                        askNextCopy(pages);
+                        return;
+                    }
                     show(new MaterialAlertDialogBuilder(this)
                             .setTitle("Đã scan " + pages.size() + " trang")
                             .setCancelable(false)
@@ -1291,6 +1422,60 @@ public class MainActivity extends AppCompatActivity {
                     if (!pages.isEmpty()) b.setNeutralButton("Dùng " + pages.size() + " trang đã có", (d, w) -> addScan(pages));
                     show(b);
                 }
+            });
+        });
+    }
+
+    // ---- Photo ----
+
+    private void choosePhoto() {
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle("Photo bằng máy in")
+                .setItems(new String[] {"Photo 1 mặt", "Photo 2 mặt"}, (d, w) -> startCopy(w + 1)));
+    }
+
+    void startCopy(int sides) {
+        copySides = sides;
+        scanGlass(new ArrayList<>());
+    }
+
+    private void askNextCopy(ArrayList<Uri> pages) {
+        MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this).setCancelable(false);
+        if (copySides == 2 && pages.size() % 2 == 1) {
+            b.setTitle("Xong mặt trước tờ " + (pages.size() + 1) / 2)
+                    .setMessage("Lật tờ giấy trên mặt kính sang mặt sau.")
+                    .setPositiveButton("Scan mặt sau", (d, w) -> scanGlass(pages))
+                    .setNegativeButton("Hết rồi, in luôn", (d, w) -> printCopy(pages));
+        } else {
+            b.setTitle("Đã scan " + pages.size() + " trang")
+                    .setPositiveButton("In luôn", (d, w) -> printCopy(pages))
+                    .setNegativeButton("Scan tờ nữa", (d, w) -> scanGlass(pages));
+        }
+        show(b);
+    }
+
+    private void printCopy(List<Uri> pages) {
+        toast("Đang chuẩn bị bản photo…");
+        worker.execute(() -> {
+            List<Uri> clean = new ArrayList<>();
+            for (Uri u : pages) {
+                try {
+                    clean.add(Uri.fromFile(PaperMaker.brighten(CaptureActivity.dir(this), new File(u.getPath()))));
+                } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                    clean.add(u); // không làm sáng được thì in ảnh gốc
+                }
+            }
+            main.post(() -> {
+                if (copySides == 1) mode.check(R.id.modeSingle);
+                else if (is(R.id.modeSingle)) mode.check(R.id.modeManual);
+                nup.check(R.id.nup1);
+                paper.check(R.id.paperA4);
+                afterLoad = () -> {
+                    doc.exact = true; // bản photo phải bằng cỡ bản gốc
+                    refresh();
+                    startPrint(false);
+                };
+                load(clean, false, "Photo " + clean.size() + " trang", null);
             });
         });
     }

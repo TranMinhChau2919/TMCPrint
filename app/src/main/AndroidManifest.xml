@@ -44,6 +44,10 @@
             android:name=".CaptureActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density|fontScale|locale|layoutDirection"
             android:exported="false" />
+        <activity
+            android:name=".PagesActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density|fontScale|locale|layoutDirection"
+            android:exported="false" />
         <service
             android:name=".TmcPrintService"
             android:exported="true"

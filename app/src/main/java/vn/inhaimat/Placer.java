@@ -15,6 +15,12 @@ final class Placer {
                 then[0] * first[4] + then[2] * first[5] + then[4], then[1] * first[4] + then[3] * first[5] + then[5]};
     }
 
+    static double[] invert(double[] m) {
+        double d = m[0] * m[3] - m[1] * m[2];
+        return new double[] {m[3] / d, -m[1] / d, -m[2] / d, m[0] / d,
+                (m[2] * m[5] - m[3] * m[4]) / d, (m[1] * m[4] - m[0] * m[5]) / d};
+    }
+
     /** Dải trống dưới mỗi trang để ghi số trang. */
     static double strip(Layout o, double pw, double ph) {
         return o.numbers ? Math.max(pw, ph) * NUMBER_STRIP : 0;

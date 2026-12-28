@@ -354,6 +354,190 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
         assertEquals("Scan 1 trang", d.name());
     }
 
+    private static double difference(Bitmap a, Bitmap b) {
+        assertEquals(a.getWidth(), b.getWidth(), 1);
+        assertEquals(a.getHeight(), b.getHeight(), 1);
+        int w = Math.min(a.getWidth(), b.getWidth()), h = Math.min(a.getHeight(), b.getHeight());
+        long d = 0;
+        int n = 0;
+        for (int y = 0; y < h; y += 2) for (int x = 0; x < w; x += 2, n++)
+            d += Math.abs(InkFilter.luma(a.getPixel(x, y)) - InkFilter.luma(b.getPixel(x, y)));
+        return (double) d / n;
+    }
+
+    /** File có chữ thật, 4 trang xoay 0, 90, 180, 270 độ, khung cắt lệch gốc toạ độ. */
+    private File turnedText() throws Exception {
+        PDFBoxResourceLoader.init(c);
+        File src = File.createTempFile("turned", ".pdf", c.getFilesDir());
+        try (PDDocument d = new PDDocument()) {
+            for (int rotation = 0; rotation < 360; rotation += 90) {
+                PDPage p = new PDPage(new PDRectangle(0, 0, 700, 900));
+                p.setCropBox(new PDRectangle(40, 30, 595, 842));
+                p.setRotation(rotation);
+                d.addPage(p);
+                try (PDPageContentStream s = new PDPageContentStream(d, p)) {
+                    s.addRect(60, 700, 200, 150);
+                    s.fill();
+                    s.beginText();
+                    s.setFont(PDType1Font.HELVETICA, 14);
+                    s.newLineAtOffset(100, 400);
+                    s.showText("Equation" + rotation);
+                    s.endText();
+                }
+            }
+            d.save(src);
+        }
+        return src;
+    }
+
+    @Test
+    public void rearrangesPages() throws Exception {
+        File a = turnedText(), b = pdf(2, 595, 842, Color.WHITE);
+        List<PageItem> items = new java.util.ArrayList<>();
+        for (int i = 3; i >= 0; i--) {
+            PageItem p = PageItem.whole(a, i, "A").turned();
+            items.add(p.part(new float[] {0, 0, 0.4f, 1})); // tách đôi sau khi xoay
+            items.add(p.part(new float[] {0.4f, 0, 1, 1}).turned());
+        }
+        items.add(PageItem.whole(b, 1, "B"));
+        List<PageTools.Out> out = PageTools.build(items, c.getCacheDir());
+        assertEquals(2, out.size()); // hai file vẫn tách riêng
+        for (int i = 0; i < 8; i++) {
+            double d = difference(items.get(i).render(1, 0), PageItem.whole(out.get(0).file, i, "").render(1, 0));
+            assertTrue("trang " + i + " lech " + d, d < 3);
+        }
+        try (PDDocument d = PDDocument.load(out.get(0).file)) {
+            assertTrue(new PDFTextStripper().getText(d).contains("Equation"));
+        }
+        java.util.Collections.swap(items, 0, 8);
+        assertEquals(1, PageTools.build(items, c.getCacheDir()).size());
+    }
+
+    @Test
+    public void erasesInkAndKeepsNotebook() throws Exception {
+        File f = File.createTempFile("ink", ".pdf", c.getFilesDir());
+        PdfDocument d = new PdfDocument();
+        PdfDocument.Page page = d.startPage(new PdfDocument.PageInfo.Builder(595, 842, 1).create());
+        Paint p = new Paint();
+        page.getCanvas().drawRect(100, 100, 300, 130, p);
+        p.setColor(Color.rgb(30, 60, 180));
+        page.getCanvas().drawRect(100, 200, 300, 204, p);
+        p.setColor(Color.rgb(200, 30, 40));
+        page.getCanvas().drawRect(100, 300, 300, 304, p);
+        d.finishPage(page);
+        try (OutputStream o = new FileOutputStream(f)) {
+            d.writeTo(o);
+        }
+        d.close();
+        PageItem item = PageItem.whole(f, 0, "Đề 1");
+        Bitmap blue = PageTools.eraseInk(item, true, false, c.getCacheDir()).render(1, 0);
+        dark(blue, 200, 115);
+        light(blue, 200, 202);
+        assertTrue("muc do phai con", InkFilter.luma(blue.getPixel(200, 302)) < 140);
+        light(PageTools.eraseInk(item, true, true, c.getCacheDir()).render(1, 0), 200, 302);
+
+        Notebook.save(c, new java.util.ArrayList<>());
+        File text = turnedText();
+        for (int i = 0; i < 4; i++) {
+            Notebook.add(c, PageItem.whole(text, i, "").part(new float[] {0, 0, 1, 0.7f}), "Đề Toán, trang " + (i + 1));
+        }
+        Notebook.add(c, item.part(new float[] {0.1f, 0.1f, 0.6f, 0.2f}), "Đề 1, trang 1");
+        List<PageItem> all = Notebook.list(c);
+        assertEquals(5, all.size());
+        File out = PageTools.notebook(all, 85, c.getCacheDir());
+        try (PDDocument n = PDDocument.load(out)) {
+            assertTrue("so trang " + n.getNumberOfPages(), n.getNumberOfPages() >= 3 && n.getNumberOfPages() <= 5);
+            assertTrue("mat chu that", new PDFTextStripper().getText(n).replaceAll("\\s", "").contains("Equation"));
+        }
+        all.remove(0);
+        Notebook.save(c, all);
+        assertEquals(4, Notebook.list(c).size());
+        assertEquals(5, Notebook.dir(c).listFiles().length); // 4 câu và danh sách
+    }
+
+    @Test
+    public void pagesScreenEdits() throws Exception {
+        File f = pdf(3, 842, 595, Color.WHITE);
+        Intent i = new Intent(c, PagesActivity.class).putExtra(PagesActivity.FILES, new String[] {f.getPath()})
+                .putExtra(PagesActivity.NAMES, new String[] {"Bản scan"}).putExtra(PagesActivity.COUNTS, new int[] {3});
+        UiAutomation ui = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        try (ActivityScenario<PagesActivity> s = ActivityScenario.launchActivityForResult(i)) {
+            Thread.sleep(2000);
+            press(s, R.id.pickAll);
+            press(s, R.id.splitPage);
+            press(s, R.id.editOk);
+            s.onActivity(a -> assertTrue(((TextView) a.findViewById(R.id.pagesTitle)).getText().toString().contains("6/6")));
+            press(s, R.id.turnPage);
+            press(s, R.id.undo);
+            press(s, R.id.erase);
+            tap(ui, null, "Xoá");
+            Thread.sleep(6000);
+            press(s, R.id.cut);
+            press(s, R.id.editCancel);
+            press(s, R.id.pagesDone);
+            Thread.sleep(3000);
+            Intent out = s.getResult().getResultData();
+            DocLoader.Doc d = new DocLoader.Doc();
+            DocLoader.append(d, new File(out.getStringArrayExtra(PagesActivity.FILES)[0]), "x");
+            assertEquals(6, d.pageCount);
+            assertTrue(!d.landscape); // nửa trang ngang thành trang đứng
+        }
+        try (ActivityScenario<PagesActivity> s = ActivityScenario.launch(
+                new Intent(c, PagesActivity.class).putExtra(PagesActivity.NOTEBOOK, true))) {
+            Thread.sleep(1500);
+        }
+    }
+
+    private static <T extends android.app.Activity> void press(ActivityScenario<T> s, int id) throws Exception {
+        s.onActivity(a -> {
+            assertTrue("nut dang tat: " + a.getResources().getResourceEntryName(id), a.findViewById(id).isEnabled());
+            a.findViewById(id).performClick();
+        });
+        Thread.sleep(2500);
+    }
+
+    /** Photo 2 mặt rồi hàng chờ, in thẳng tới máy in giả thứ ba. */
+    @Test
+    public void copiesAndRunsQueue() throws Exception {
+        c.getSharedPreferences("printer", 0).edit().putInt("current", 0).putString("list",
+                "[{\"name\":\"Máy thử\",\"url\":\"http://10.0.2.2:8634/ipp/print\",\"model\":\"Test\",\"dpi\":600,"
+                        + "\"direct\":true,\"scanUrl\":\"http://10.0.2.2:8633/eSCL\"}]").commit();
+        UiAutomation ui = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        Intent i = new Intent(c, MainActivity.class).setAction(Intent.ACTION_VIEW)
+                .setData(Uri.fromFile(pdf(1, 595, 842, Color.WHITE)));
+        ActivityScenario<MainActivity> s = ActivityScenario.launch(i);
+        try {
+            Thread.sleep(3000);
+            s.onActivity(a -> {
+                ((android.widget.RadioGroup) a.findViewById(R.id.mode)).check(R.id.modeSingle);
+                a.findViewById(R.id.queueAdd).performClick();
+                a.findViewById(R.id.queueAdd).performClick();
+                assertEquals("Hàng chờ in (2)", text(a, R.id.queue));
+                a.findViewById(R.id.queue).performClick();
+            });
+            tap(ui, null, "In lần lượt");
+            boolean[] empty = new boolean[1];
+            for (int t = 0; t < 60 && !empty[0]; t++) {
+                Thread.sleep(1000);
+                s.onActivity(a -> empty[0] = a.findViewById(R.id.queue).getVisibility() == View.GONE);
+            }
+            assertTrue("hang cho chua in het", empty[0]);
+            Thread.sleep(1500);
+            s.onActivity(a -> a.startCopy(2));
+            tap(ui, null, "Scan mặt sau");
+            tap(ui, null, "In luôn");
+            Thread.sleep(3000);
+            s.onActivity(a -> assertEquals("2 trang, dùng 1 tờ giấy. In đúng kích thước thật.", text(a, R.id.summary)));
+            tap(ui, "button1", null);        // xác nhận in mặt trước
+            tap(ui, null, "In mặt sau");     // máy in xong thì app tự nhắc lật giấy
+        } finally {
+            c.getSharedPreferences("printer", 0).edit().clear().commit();
+        }
+        Thread.sleep(2000);
+        ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+        Thread.sleep(1000);
+    }
+
     @Test
     public void newScreensAndPresets() throws Exception {
         for (int k = 0; k < 4; k++) assertTrue(PaperMaker.ruled(c.getCacheDir(), k, 2, 595, 842).length() > 500);

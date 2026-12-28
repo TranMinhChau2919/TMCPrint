@@ -62,6 +62,7 @@ jobs:
           for t in urf pwg; do tail -n 5 /tmp/$t.log; done
           ls -l /tmp/urf /tmp/pwg
           for f in /tmp/urf/* /tmp/pwg/*; do /tmp/readraster "$f"; done
+          echo "QUEUE $(ls /tmp/queue | wc -l) jobs"
   # Bản đã ký và qua hết kiểm thử thì đăng ở mục Releases để app tự báo có bản mới.
   release:
     needs: [build, smoke]

@@ -140,6 +140,105 @@ final class ScanMath {
         for (int i = 0; i < px.length; i++) px[i] = map(px[i], scale, lo * scale);
     }
 
+    /** Vị trí gáy sách theo tỉ lệ ngang: cột tối nhất gần giữa, không rõ thì lấy chính giữa. */
+    static float spine(int[] px, int w, int h) {
+        int from = w * 2 / 5, to = w * 3 / 5;
+        double sum = 0, low = 999;
+        int at = w / 2;
+        for (int x = from; x < to; x++) {
+            double s = 0;
+            int n = 0;
+            for (int k = Math.max(0, x - 1); k <= Math.min(w - 1, x + 1); k++)
+                for (int y = h / 20; y < h - h / 20; y += 2, n++) s += InkFilter.luma(px[y * w + k]);
+            s /= Math.max(1, n);
+            sum += s;
+            if (s < low) {
+                low = s;
+                at = x;
+            }
+        }
+        return low < sum / Math.max(1, to - from) - 14 ? (at + 0.5f) / w : 0.5f;
+    }
+
+    /** Xoá mực màu, giữ chữ in đen. Nền được đưa về trắng trước nếu là ảnh chụp. */
+    static void eraseInk(int[] px, int w, int h, boolean blue, boolean red) {
+        int[][] hist = new int[3][256];
+        int[] luma = new int[256];
+        for (int c : px) {
+            hist[0][(c >> 16) & 255]++;
+            hist[1][(c >> 8) & 255]++;
+            hist[2][c & 255]++;
+            luma[InkFilter.luma(c)]++;
+        }
+        // Khử ám màu của giấy để giấy vàng không bị coi là mực.
+        float[] gain = new float[3];
+        for (int k = 0; k < 3; k++) gain[k] = 255f / Math.max(120, top(hist[k], px.length));
+        boolean photo = top(luma, px.length) < 246;
+        for (int i = 0; i < px.length && photo; i++) {
+            int c = px[i];
+            px[i] = 0xFF000000 | clamp(((c >> 16) & 255) * gain[0]) << 16 | clamp(((c >> 8) & 255) * gain[1]) << 8
+                    | clamp((c & 255) * gain[2]);
+        }
+        if (photo) cleanPaper(px, w, h);
+        byte[] mask = new byte[px.length]; // 1: mực, 2: lân cận mực
+        for (int i = 0; i < px.length; i++) if (isInk(px[i], blue, red)) mask[i] = 1;
+        int r = Math.max(1, Math.round(Math.max(w, h) / 1100f));
+        spread(mask, w, h, r);
+        for (int i = 0; i < px.length; i++) {
+            if (mask[i] == 0) continue;
+            int c = px[i], hi = Math.max((c >> 16) & 255, Math.max((c >> 8) & 255, c & 255));
+            int lo = Math.min((c >> 16) & 255, Math.min((c >> 8) & 255, c & 255));
+            // Sát nét mực vẫn có thể là chữ in đen: chỉ xoá viền nhạt hoặc còn ngả màu.
+            if (mask[i] == 1 || hi > 130 || hi - lo > 26) px[i] = 0xFFFFFFFF;
+        }
+    }
+
+    private static int top(int[] hist, int n) {
+        int left = n / 20, v = 255;
+        while (v > 0 && (left -= hist[v]) > 0) v--;
+        return v;
+    }
+
+    private static boolean isInk(int c, boolean blue, boolean red) {
+        int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+        int hi = Math.max(r, Math.max(g, b)), lo = Math.min(r, Math.min(g, b)), d = hi - lo;
+        if (d < 28 || d < hi * 0.2f) return false;
+        float hue = hi == r ? ((g - b) / (float) d + 6) % 6 : hi == g ? (b - r) / (float) d + 2 : (r - g) / (float) d + 4;
+        hue *= 60;
+        return blue && hue >= 175 && hue < 300 || red && (hue >= 300 || hue < 28);
+    }
+
+    private static void spread(byte[] mask, int w, int h, int r) {
+        for (int y = 0; y < h; y++) {
+            int last = -9999;
+            for (int x = 0; x < w; x++) {
+                int i = y * w + x;
+                if (mask[i] == 1) last = x;
+                else if (x - last <= r) mask[i] = 2;
+            }
+            last = 99999;
+            for (int x = w - 1; x >= 0; x--) {
+                int i = y * w + x;
+                if (mask[i] == 1) last = x;
+                else if (last - x <= r) mask[i] = 2;
+            }
+        }
+        for (int x = 0; x < w; x++) { // 1 và 2 đều lan theo chiều dọc, đánh dấu mới bằng 3
+            int last = -9999;
+            for (int y = 0; y < h; y++) {
+                int i = y * w + x;
+                if (mask[i] == 1 || mask[i] == 2) last = y;
+                else if (y - last <= r) mask[i] = 3;
+            }
+            last = 99999;
+            for (int y = h - 1; y >= 0; y--) {
+                int i = y * w + x;
+                if (mask[i] == 1 || mask[i] == 2) last = y;
+                else if (last - y <= r) mask[i] = 3;
+            }
+        }
+    }
+
     private static int map(int c, float scale, float minus) {
         int r = clamp(((c >> 16) & 255) * scale - minus);
         int g = clamp(((c >> 8) & 255) * scale - minus);

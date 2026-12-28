@@ -20,6 +20,7 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.google.android.material.button.MaterialButtonToggleGroup;
+import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.File;
@@ -52,6 +53,9 @@ public class GlassActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        int surface = MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurface, 0);
+        getWindow().setStatusBarColor(surface);
+        getWindow().setNavigationBarColor(surface);
         setContentView(R.layout.glass);
         profiles = new Profiles(getSharedPreferences("printer", MODE_PRIVATE));
         copy = getIntent().getIntExtra(COPY, 0);
@@ -143,11 +147,12 @@ public class GlassActivity extends AppCompatActivity {
         String page = copy == 2 ? (n % 2 == 1 ? "mặt trước" : "mặt sau") + " tờ " + (n + 1) / 2 : "trang " + n;
         title.setText(busy ? doing
                 : seen ? "Xem lại " + page
+                : previewed && copy > 0 ? "Thấy ổn thì bấm Scan"
                 : previewed ? "Kéo 4 góc để chọn vùng cần lấy, rồi bấm Scan"
                 : copy == 2 && n % 2 == 0 ? "Lật tờ giấy trên mặt kính sang mặt sau, rồi bấm Scan"
                 : "Đặt " + page + " úp lên mặt kính và đậy nắp");
-        image.setVisibility(seen ? View.VISIBLE : View.GONE);
-        area.setVisibility(!seen && previewed ? View.VISIBLE : View.GONE);
+        image.setVisibility(seen || previewed && copy > 0 ? View.VISIBLE : View.GONE);
+        area.setVisibility(!seen && previewed && copy == 0 ? View.VISIBLE : View.GONE);
         findViewById(R.id.glassEmpty).setVisibility(!seen && !previewed && !busy ? View.VISIBLE : View.GONE);
         findViewById(R.id.glassBusy).setVisibility(busy ? View.VISIBLE : View.GONE);
         preview.setVisibility(seen ? View.GONE : View.VISIBLE);
@@ -167,6 +172,7 @@ public class GlassActivity extends AppCompatActivity {
             main.post(() -> {
                 float w = b.getWidth(), h = b.getHeight();
                 area.set(b, new float[] {0, 0, w, 0, w, h, 0, h});
+                if (copy > 0) image.setImageBitmap(b); // photo luôn lấy cả tờ, không cần chọn vùng
                 previewed = true;
             });
         });

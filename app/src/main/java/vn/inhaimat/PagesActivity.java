@@ -22,6 +22,7 @@ import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.card.MaterialCardView;
+import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.File;
@@ -64,6 +65,9 @@ public class PagesActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        int surface = MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurface, 0);
+        getWindow().setStatusBarColor(surface);
+        getWindow().setNavigationBarColor(surface);
         setContentView(R.layout.pages);
         notebook = getIntent().getBooleanExtra(NOTEBOOK, false);
         if (notebook) {

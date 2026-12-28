@@ -323,10 +323,9 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
     public void cancelsWhileSendingAndExplainsBadFiles() throws Exception {
         Layout l = layout(pdf(1, 595, 842, Color.WHITE));
         List<PrintPlan.Side> s = PrintPlan.sides(all(l), l.doc.starts(), 1, true, false);
-        int[] asked = new int[1];
         boolean[] ready = new boolean[1];
         assertEquals(-1, DirectPrint.print("http://10.0.2.2:8635/ipp/print", l, s, 1, 1, 0, "Huy", c.getCacheDir(),
-                () -> ready[0] && asked[0]++ > 0, n -> ready[0] = true));
+                () -> ready[0], n -> ready[0] = true));
         File bad = File.createTempFile("hong", ".pdf", c.getFilesDir());
         java.nio.file.Files.write(bad.toPath(), "khong phai pdf".getBytes());
         try {

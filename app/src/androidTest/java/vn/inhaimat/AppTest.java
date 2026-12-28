@@ -41,6 +41,7 @@ import com.tom_roush.pdfbox.text.PDFTextStripper;
 
 import org.json.JSONObject;
 
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -53,6 +54,11 @@ import java.util.List;
 
 @RunWith(AndroidJUnit4.class)
 public class AppTest {
+    @Before
+    public void startFromDefaults() {
+        MainActivity.remember = false;
+    }
+
     private final Context c = InstrumentationRegistry.getInstrumentation().getTargetContext();
 
     /** Mỗi trang có ô đen ở góc trên bên trái. */
@@ -318,6 +324,51 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
         Thread.sleep(1500);
     }
 
+    /** Đóng app mở lại vẫn nhớ kiểu in; trang cỡ thật không bị phóng to. */
+    @Test
+    public void remembersSettings() throws Exception {
+        MainActivity.remember = true;
+        c.getSharedPreferences("ui", 0).edit().remove("last").commit();
+        Intent i = new Intent(c, MainActivity.class);
+        try (ActivityScenario<MainActivity> s = ActivityScenario.launch(i)) {
+            s.onActivity(a -> {
+                ((MaterialButtonToggleGroup) a.findViewById(R.id.nup)).check(R.id.nup4);
+                ((CompoundButton) a.findViewById(R.id.numbers)).setChecked(true);
+            });
+        }
+        Thread.sleep(1500);
+        try (ActivityScenario<MainActivity> s = ActivityScenario.launch(i)) {
+            s.onActivity(a -> {
+                assertEquals(R.id.nup4, ((MaterialButtonToggleGroup) a.findViewById(R.id.nup)).getCheckedButtonId());
+                assertTrue(((CompoundButton) a.findViewById(R.id.numbers)).isChecked());
+            });
+        }
+        c.getSharedPreferences("ui", 0).edit().remove("last").commit();
+        MainActivity.remember = false;
+
+        Layout l = layout(pdf(1, 420, 595, Color.WHITE)); // trang A5 trên giấy A4
+        l.exact = true;
+        Bitmap b = render(l, PrintPlan.sides(all(l), l.doc.starts(), 1, true, false))[0];
+        dark(b, 100, 140);
+        light(b, 70, 140);
+        light(b, 100, 110);
+    }
+
+    /** Máy in nhận xong mà không trả lời: bấm Huỷ phải thoát ngay. */
+    @Test
+    public void cancelsWhileWaitingForAnswer() throws Exception {
+        File data = File.createTempFile("data", ".tmp", c.getCacheDir());
+        java.nio.file.Files.write(data.toPath(), new byte[1000]);
+        long start = System.currentTimeMillis();
+        try {
+            Ipp.post("http://10.0.2.2:8633/slow", new byte[10], data, () -> System.currentTimeMillis() - start > 3000);
+            fail("phai huy");
+        } catch (Ipp.Cancelled e) {
+            assertTrue(System.currentTimeMillis() - start < 8000);
+        }
+        assertEquals(0, DirectPrint.around(c, 1500).size()); // dò mạng không có máy in thì không lỗi
+    }
+
     /** Huỷ khi đang gửi thì dừng, file hỏng thì báo bằng tiếng Việt. */
     @Test
     public void cancelsWhileSendingAndExplainsBadFiles() throws Exception {
@@ -435,7 +486,7 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
     @Test
     public void scansFromGlass() throws Exception {
         File f = File.createTempFile("glass", ".jpg", c.getCacheDir());
-        Escl.scan("http://10.0.2.2:8633/eSCL", f);
+        for (int i = 0; i < 3; i++) Escl.scan("http://10.0.2.2:8633/eSCL", f); // liên tiếp nhiều trang
         DocLoader.Doc d = DocLoader.load(c, null, Collections.singletonList(Uri.fromFile(f)), "Scan 1 trang", null);
         assertEquals(1, d.pageCount);
         assertEquals("Scan 1 trang", d.name());

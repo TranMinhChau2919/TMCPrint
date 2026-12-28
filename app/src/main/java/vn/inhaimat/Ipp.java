@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -193,9 +194,28 @@ final class Ipp {
         d.writeInt(value);
     }
 
-    private static Map<String, List<String>> post(String url, byte[] request, File data,
-                                                  BooleanSupplier cancelled) throws IOException {
+    static Map<String, List<String>> post(String url, byte[] request, File data,
+                                          BooleanSupplier cancelled) throws IOException {
         HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
+        AtomicBoolean over = new AtomicBoolean();
+        if (data != null) {
+            // Lúc gửi hoặc chờ trả lời đều có thể đứng rất lâu, nên theo dõi nút Huỷ từ luồng khác.
+            Thread guard = new Thread(() -> {
+                while (!over.get()) {
+                    if (cancelled.getAsBoolean()) {
+                        h.disconnect();
+                        return;
+                    }
+                    try {
+                        Thread.sleep(250);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            }, "cancel-guard");
+            guard.setDaemon(true);
+            guard.start();
+        }
         try {
             h.setConnectTimeout(8000);
             // Máy hết giấy có thể giữ lệnh in rất lâu mới trả lời.
@@ -213,23 +233,21 @@ final class Ipp {
                         byte[] buf = new byte[32768];
                         int n;
                         while ((n = in.read(buf)) > 0) {
-                            if (cancelled.getAsBoolean()) {
-                                h.disconnect();
-                                throw new Cancelled();
-                            }
+                            if (cancelled.getAsBoolean()) throw new Cancelled();
                             o.write(buf, 0, n);
                         }
                     }
                 }
-            } catch (IOException e) {
-                if (cancelled.getAsBoolean()) throw new Cancelled();
-                throw e;
             }
             if (h.getResponseCode() != 200) throw new IOException("Máy in trả lời HTTP " + h.getResponseCode());
             try (InputStream in = h.getInputStream()) {
                 return parse(in);
             }
+        } catch (IOException | RuntimeException e) {
+            if (data != null && cancelled.getAsBoolean()) throw new Cancelled();
+            throw e;
         } finally {
+            over.set(true);
             h.disconnect();
         }
     }

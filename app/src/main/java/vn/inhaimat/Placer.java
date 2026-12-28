@@ -54,6 +54,7 @@ final class Placer {
         double ew = turn ? bh : pw;
         double eh = turn ? pw : bh;
         double s = Math.min(cw / ew, ch / eh);
+        if (o.exact) s = Math.min(1, s);
         double x = left + cell[0] * (cw + gap) + (cw - ew * s) / 2;
         double y = top + cell[1] * (ch + gap) + (ch - eh * s) / 2;
         // Xoay 90° theo chiều kim đồng hồ: (x, y) thành (-y, x).

@@ -9,6 +9,7 @@ final class Layout implements Cloneable {
     boolean viewLandscape;
     boolean longEdge = true;
     boolean margins;
+    boolean exact; // không phóng to quá cỡ thật
     boolean gutter;
     boolean numbers;
     boolean gray;

@@ -46,6 +46,7 @@ final class DocLoader {
         final List<Part> parts = new ArrayList<>();
         int pageCount;
         boolean landscape;
+        int width;       // bề ngang trang đầu khi để đứng, point
         Bitmap thumb;
         boolean exact;   // phải in đúng kích thước thật
         float[][] crop;  // khung cắt lề, null nếu chưa đo
@@ -79,6 +80,7 @@ final class DocLoader {
         if (before != null) {
             for (Part p : before.parts) d.add(p);
             d.landscape = before.landscape;
+            d.width = before.width;
             d.thumb = before.thumb;
         }
         List<File> made = new ArrayList<>();
@@ -169,6 +171,7 @@ final class DocLoader {
             if (d.parts.isEmpty()) {
                 try (PdfRenderer.Page p = r.openPage(0)) {
                     d.landscape = p.getWidth() > p.getHeight();
+                    d.width = Math.min(p.getWidth(), p.getHeight());
                     float s = 600f / Math.max(p.getWidth(), p.getHeight());
                     d.thumb = Bitmap.createBitmap(Math.max(1, Math.round(p.getWidth() * s)),
                             Math.max(1, Math.round(p.getHeight() * s)), Bitmap.Config.ARGB_8888);

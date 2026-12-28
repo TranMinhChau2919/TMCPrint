@@ -7,8 +7,8 @@ android {
         applicationId 'vn.inhaimat'
         minSdk 28
         targetSdk 34
-        versionCode 9
-        versionName '1.8'
+        versionCode 10
+        versionName '1.9'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     // Có khoá trong GitHub Secrets thì ký bằng khoá đó để cài đè được bản cũ.

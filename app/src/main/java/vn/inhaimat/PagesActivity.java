@@ -96,9 +96,10 @@ public class PagesActivity extends AppCompatActivity {
             @Override public boolean onMove(@NonNull RecyclerView v, @NonNull RecyclerView.ViewHolder a,
                                             @NonNull RecyclerView.ViewHolder b) {
                 if (busy) return false;
+                int from = a.getBindingAdapterPosition(), to = b.getBindingAdapterPosition();
+                if (from < 0 || to < 0) return false; // lưới đang vẽ lại
                 if (!moving) remember();
                 moving = true;
-                int from = a.getBindingAdapterPosition(), to = b.getBindingAdapterPosition();
                 items.add(to, items.remove(from));
                 grid.notifyItemMoved(from, to);
                 return true;

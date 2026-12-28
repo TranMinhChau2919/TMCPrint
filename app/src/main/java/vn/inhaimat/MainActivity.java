@@ -151,6 +151,7 @@ public class MainActivity extends AppCompatActivity {
     private interface Next { void run(MainActivity a); }
 
     static MainActivity live;
+    static boolean remember = true; // bài kiểm thử tắt đi để luôn bắt đầu từ mặc định
 
     /** Chạy trên màn hình đang mở, kể cả khi màn hình lúc bắt đầu đã bị thay. */
     private void onLive(Next n) {
@@ -296,8 +297,30 @@ public class MainActivity extends AppCompatActivity {
                 sweep(getCacheDir());
                 sweep(CaptureActivity.dir(this));
             }
+            restoreSettings();
             handleIntent(getIntent());
             checkUpdate(false);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (!remember) return;
+        try {
+            getSharedPreferences("ui", MODE_PRIVATE).edit().putString("last", currentPreset().toString()).apply();
+        } catch (JSONException e) {
+            // Không nhớ được thì lần sau dùng mặc định.
+        }
+    }
+
+    private void restoreSettings() {
+        String last = getSharedPreferences("ui", MODE_PRIVATE).getString("last", "");
+        if (!remember || last.isEmpty()) return;
+        try {
+            applyPreset(new JSONObject(last));
+        } catch (JSONException e) {
+            // Cài đặt cũ hỏng thì dùng mặc định.
         }
     }
 
@@ -645,7 +668,8 @@ public class MainActivity extends AppCompatActivity {
             try {
                 Job j = buildJob();
                 summary.setText(j.pages + " trang, dùng " + sheets(j) * j.copies + " tờ giấy."
-                        + (exact && nUp() == 1 ? " In đúng kích thước thật." : ""));
+                        + (!exact || nUp() > 1 ? "" : doc.width > j.layout.W + 2 ? " Giấy nhỏ hơn trang nên sẽ bị thu nhỏ."
+                        : " In đúng kích thước thật."));
                 ok = true;
             } catch (IllegalArgumentException e) {
                 summary.setText(e.getMessage());
@@ -699,6 +723,7 @@ public class MainActivity extends AppCompatActivity {
                 binding.getCheckedRadioButtonId() == R.id.bindBook, doc.landscape, l.nUp);
         if (paper.getCheckedButtonId() == R.id.paperA5) l.a5();
         boolean exact = doc.exact && l.nUp == 1;
+        l.exact = exact;
         l.margins = !exact && margin.isChecked();
         l.gutter = !exact && !book && gutter.isChecked();
         l.numbers = !exact && numbers.isChecked();
@@ -892,7 +917,7 @@ public class MainActivity extends AppCompatActivity {
 
     /** Gửi lệnh in rồi chờ máy in xong, để báo đúng lúc cần lật giấy. */
     private void sendDirect(Job j, List<PrintPlan.Side> sides, String title, Next next, int forceDpi) {
-        String url = profiles.now().url;
+        String url = profiles.now().url, model = profiles.now().model;
         AtomicBoolean stop = new AtomicBoolean();
         AlertDialog wait = new MaterialAlertDialogBuilder(this)
                 .setTitle("Đang gửi tới máy in")
@@ -908,7 +933,8 @@ public class MainActivity extends AppCompatActivity {
             String error = null;
             int id = -1;
             try {
-                id = DirectPrint.print(url, j.layout, sides, duplex, j.copies, forceDpi, title, getCacheDir(), stop::get,
+                String at = reach(url, model, () -> main.post(() -> wait.setMessage("Máy in không ở địa chỉ cũ, đang tìm lại…")));
+                id = DirectPrint.print(at, j.layout, sides, duplex, j.copies, forceDpi, title, getCacheDir(), stop::get,
                         n -> main.post(() -> wait.setMessage(n < sides.size()
                                 ? "Đang chuẩn bị mặt " + (n + 1) + "/" + sides.size()
                                 : "Đang gửi, chờ máy in nhận…")));
@@ -920,7 +946,7 @@ public class MainActivity extends AppCompatActivity {
                             wait.getButton(AlertDialog.BUTTON_NEGATIVE).setText("Không chờ nữa");
                         }
                     });
-                    watch(url, id, stop, wait);
+                    watch(at, id, stop, wait);
                 }
             } catch (Exception | OutOfMemoryError e) {
                 error = String.valueOf(e.getMessage());
@@ -933,8 +959,8 @@ public class MainActivity extends AppCompatActivity {
                 if (failed != null) {
                     a.show(new MaterialAlertDialogBuilder(a)
                             .setTitle("Không in trực tiếp được")
-                            .setMessage(failed + "\n\nKiểm tra máy in và máy này cùng Wi-Fi. Nếu máy in đã đổi địa chỉ, "
-                                    + "bấm Kết nối trực tiếp lại. Trước khi thử lại, xem máy in có đang in dở không.")
+                            .setMessage(failed + "\n\nKiểm tra máy in đã bật và cùng Wi-Fi với máy này. "
+                                    + "Trước khi thử lại, xem máy in có đang in dở không.")
                             .setCancelable(false)
                             .setPositiveButton("Thử lại", (d, w) -> a.sendDirect(j, sides, title, next, forceDpi))
                             .setNegativeButton("Đóng", (d, w) -> {
@@ -949,6 +975,38 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
         });
+    }
+
+    /** Địa chỉ đang dùng được của máy in. Router cấp địa chỉ khác thì tự dò lại theo tên máy và nhớ luôn. */
+    private String reach(String url, String model, Runnable searching) throws IOException, InterruptedException {
+        try {
+            Ipp.query(url);
+            return url;
+        } catch (Ipp.Refused e) {
+            throw e;
+        } catch (IOException e) {
+            searching.run();
+            for (String found : DirectPrint.around(this, 7000)) {
+                try {
+                    if (!Ipp.query(found).name.equals(model)) continue;
+                } catch (IOException other) {
+                    continue;
+                }
+                onLive(a -> {
+                    for (Profiles.Printer p : a.profiles.list) if (p.url.equals(url)) p.url = found;
+                    a.profiles.save();
+                });
+                return found;
+            }
+            throw e;
+        }
+    }
+
+    private static List<String> scanUrls(String printerUrl) {
+        List<String> out = new ArrayList<>();
+        Uri u = Uri.parse(printerUrl);
+        for (int port : new int[] {80, 8080, u.getPort()}) out.add("http://" + u.getHost() + ":" + port + "/eSCL");
+        return out;
     }
 
     /** Huỷ ở lượt mặt sau thì mặt trước đã in rồi, nên quay lại bước lật giấy. */
@@ -1433,8 +1491,7 @@ public class MainActivity extends AppCompatActivity {
         if (!p.scanUrl.isEmpty()) {
             tries.add(p.scanUrl);
         } else if (!p.url.isEmpty()) {
-            String host = Uri.parse(p.url).getHost();
-            for (int port : new int[] {80, 8080, Uri.parse(p.url).getPort()}) tries.add("http://" + host + ":" + port + "/eSCL");
+            tries.addAll(scanUrls(p.url));
         }
         if (tries.isEmpty()) findDevices(true, url -> scanGlass(pages, Collections.singletonList(url)));
         else scanGlass(pages, tries);
@@ -1452,14 +1509,15 @@ public class MainActivity extends AppCompatActivity {
             String error = null;
             try {
                 File f = File.createTempFile("glass", ".jpg", CaptureActivity.dir(this));
-                for (String base : tries) {
+                error = scanAny(p, tries, f);
+                if (error != null && !p.url.isEmpty()) { // có thể máy đã đổi địa chỉ
                     try {
-                        Escl.scan(base, f);
-                        p.scanUrl = base;
-                        error = null;
-                        break;
+                        String at = reach(p.url, p.model, () -> main.post(() -> wait.setMessage("Đang tìm lại máy…")));
+                        List<String> again = scanUrls(at);
+                        again.removeAll(tries);
+                        if (!again.isEmpty()) error = scanAny(p, again, f);
                     } catch (IOException e) {
-                        error = String.valueOf(e.getMessage());
+                        // Giữ lỗi đầu tiên để báo.
                     }
                 }
                 if (error == null) pages.add(Uri.fromFile(f));
@@ -1488,6 +1546,21 @@ public class MainActivity extends AppCompatActivity {
                 a.show(b);
             });
         });
+    }
+
+    /** null nếu scan được, không thì lý do của lần thử cuối. */
+    private static String scanAny(Profiles.Printer p, List<String> tries, File f) throws InterruptedException {
+        String error = "Không tìm thấy máy scan";
+        for (String base : tries) {
+            try {
+                Escl.scan(base, f);
+                p.scanUrl = base;
+                return null;
+            } catch (IOException e) {
+                error = String.valueOf(e.getMessage());
+            }
+        }
+        return error;
     }
 
     private void askAfterGlass(ArrayList<Uri> pages) {
@@ -1547,6 +1620,13 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             onLive(a -> {
+                JSONObject usual = null;
+                try {
+                    usual = a.currentPreset();
+                } catch (JSONException e) {
+                    // Không trả lại được cài đặt cũ thì thôi.
+                }
+                JSONObject before = usual;
                 if (a.copySides == 1) a.mode.check(R.id.modeSingle);
                 else if (a.is(R.id.modeSingle)) a.mode.check(R.id.modeManual);
                 a.nup.check(R.id.nup1);
@@ -1555,6 +1635,7 @@ public class MainActivity extends AppCompatActivity {
                     b.doc.exact = true; // bản photo phải bằng cỡ bản gốc
                     b.refresh();
                     b.startPrint(false);
+                    if (before != null) b.applyPreset(before); // photo xong trả lại cài đặt in thường ngày
                 };
                 a.load(clean, false, "Photo " + clean.size() + " trang", null);
             });

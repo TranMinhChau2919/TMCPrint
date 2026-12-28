@@ -15,6 +15,8 @@ import java.net.Inet4Address;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
@@ -68,6 +70,15 @@ final class DirectPrint {
             once.delete();
         }
         return true;
+    }
+
+    /** Dò trong ms mili giây, trả về địa chỉ mọi máy in thấy được. Gọi từ luồng phụ. */
+    static List<String> around(Context c, long ms) throws InterruptedException {
+        List<String> urls = Collections.synchronizedList(new ArrayList<>());
+        Finder f = new Finder(c, "_ipp._tcp", (name, url) -> urls.add(url));
+        Thread.sleep(ms);
+        f.stop();
+        return new ArrayList<>(urls);
     }
 
     /** Dò máy in quanh đây. Gọi stop để ngừng. found nhận (tên, địa chỉ) trên luồng chính. */

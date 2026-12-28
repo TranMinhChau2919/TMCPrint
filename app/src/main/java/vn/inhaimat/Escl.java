@@ -35,17 +35,24 @@ final class Escl {
                 + "<scan:ColorMode>RGB24</scan:ColorMode><scan:XResolution>300</scan:XResolution>"
                 + "<scan:YResolution>300</scan:YResolution></scan:ScanSettings>";
         byte[] body = xml.getBytes(StandardCharsets.UTF_8);
-        c = open(base + "/ScanJobs");
-        c.setRequestMethod("POST");
-        c.setDoOutput(true);
-        c.setRequestProperty("Content-Type", "text/xml");
-        c.setFixedLengthStreamingMode(body.length);
-        try (OutputStream o = c.getOutputStream()) {
-            o.write(body);
+        int code = 0;
+        String job = null;
+        for (int i = 0; i < 12; i++) { // thanh quét đang chạy về thì máy báo bận, chờ chút rồi thử lại
+            c = open(base + "/ScanJobs");
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "text/xml");
+            c.setFixedLengthStreamingMode(body.length);
+            try (OutputStream o = c.getOutputStream()) {
+                o.write(body);
+            }
+            code = c.getResponseCode();
+            job = c.getHeaderField("Location");
+            c.disconnect();
+            if (code != 503 && code != 409) break;
+            Thread.sleep(1500);
         }
-        int code = c.getResponseCode();
-        String job = c.getHeaderField("Location");
-        if (code == 503) throw new IOException("Máy scan đang bận");
+        if (code == 503 || code == 409) throw new IOException("Máy scan đang bận");
         if (code != 201 || job == null) throw new IOException("Máy không nhận lệnh scan (HTTP " + code + ")");
         // Máy hay trả về tên miền .local mà Android không hiểu, nên chỉ lấy đường dẫn.
         URL root = new URL(base);
@@ -58,6 +65,7 @@ final class Escl {
                 try (InputStream in = c.getInputStream()) {
                     Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 }
+                finish(next);
                 return;
             }
             c.disconnect();
@@ -65,6 +73,18 @@ final class Escl {
             Thread.sleep(1500);
         }
         throw new IOException("Máy scan không trả lời");
+    }
+
+    /** Hỏi trang kế tiếp để máy biết lệnh này đã xong, nếu không lần scan sau có thể bị báo bận. */
+    private static void finish(String next) {
+        try {
+            HttpURLConnection c = open(next);
+            c.setReadTimeout(5000);
+            c.getResponseCode();
+            c.disconnect();
+        } catch (IOException e) {
+            // Đã có ảnh rồi, không sao.
+        }
     }
 
     private static HttpURLConnection open(String url) throws IOException {

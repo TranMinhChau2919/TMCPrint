@@ -51,6 +51,15 @@ final class PageItem {
         }
     }
 
+    /** Kích thước trang như đang nhìn thấy, tính bằng point. */
+    double[] size() throws IOException {
+        try (PdfRenderer r = new PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY));
+             PdfRenderer.Page p = r.openPage(index)) {
+            double w = (crop[2] - crop[0]) * p.getWidth(), h = (crop[3] - crop[1]) * p.getHeight();
+            return rotation % 180 == 0 ? new double[] {w, h} : new double[] {h, w};
+        }
+    }
+
     /** scale: điểm ảnh trên mỗi point. longSide > 0 thì vẽ vừa cạnh dài đó thay cho scale. */
     Bitmap render(double scale, int longSide) throws IOException {
         try (PdfRenderer r = new PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY));

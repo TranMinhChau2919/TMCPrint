@@ -87,6 +87,8 @@ public class MainActivity extends AppCompatActivity {
     private DocLoader.Doc measuring;
     private ArrayList<Job> queue = new ArrayList<>();
     private Next afterLoad; // chạy một lần khi mở xong tài liệu
+    private ArrayList<Uri> glassPages; // đã scan bằng mặt kính, đang chờ người dùng chọn
+    private List<Uri> newScan;         // đang hỏi ghép hay mở riêng
     private int copySides;  // 0: scan, 1 hoặc 2: photo mấy mặt
     private AlertDialog dialog;
 
@@ -116,8 +118,8 @@ public class MainActivity extends AppCompatActivity {
         String label = "";
         Next then;      // việc cần làm khi in xong
 
-        void done() {
-            if (then != null) then.run();
+        void done(MainActivity a) {
+            if (then != null) then.run(a);
         }
 
         /** Cùng cài đặt, chỉ khác những mặt cần in. */
@@ -139,9 +141,24 @@ public class MainActivity extends AppCompatActivity {
         Job waitingFlip;
         Job saveJob;
         ArrayList<Job> queue;
+        Next afterLoad;
+        int copySides;
+        ArrayList<Uri> glassPages;
+        List<Uri> newScan;
     }
 
-    private interface Next { void run(); }
+    /** Nhận màn hình đang mở, vì đổi sáng/tối giữa chừng sẽ tạo lại màn hình. */
+    private interface Next { void run(MainActivity a); }
+
+    private static MainActivity live;
+
+    /** Chạy trên màn hình đang mở, kể cả khi màn hình lúc bắt đầu đã bị thay. */
+    private void onLive(Next n) {
+        main.post(() -> {
+            MainActivity a = isDestroyed() ? live : this;
+            if (a != null && !a.isFinishing()) n.run(a);
+        });
+    }
 
     /** TextWatcher chỉ quan tâm nội dung sau khi gõ. */
     private static final class AfterText implements TextWatcher {
@@ -159,6 +176,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        live = this;
         int surface = MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurface, 0);
         getWindow().setStatusBarColor(surface);
         getWindow().setNavigationBarColor(surface);
@@ -264,8 +282,12 @@ public class MainActivity extends AppCompatActivity {
             Kept kept = (Kept) last;
             saveJob = kept.saveJob;
             queue = kept.queue;
+            afterLoad = kept.afterLoad;
+            copySides = kept.copySides;
             if (kept.doc != null) showDoc(kept.doc);
             if (kept.waitingFlip != null) askFlip(kept.waitingFlip);
+            else if (kept.glassPages != null) askAfterGlass(kept.glassPages);
+            else if (kept.newScan != null) addScan(kept.newScan);
         }
 
         if (state == null) {
@@ -305,11 +327,16 @@ public class MainActivity extends AppCompatActivity {
         k.waitingFlip = waitingFlip;
         k.saveJob = saveJob;
         k.queue = queue;
+        k.afterLoad = afterLoad;
+        k.copySides = copySides;
+        k.glassPages = glassPages;
+        k.newScan = newScan;
         return k;
     }
 
     @Override
     protected void onDestroy() {
+        if (live == this) live = null;
         if (dialog != null) dialog.dismiss();
         worker.shutdown();
         super.onDestroy();
@@ -490,7 +517,11 @@ public class MainActivity extends AppCompatActivity {
                 .setTitle(wrong ? "Mật khẩu chưa đúng" : "PDF có mật khẩu")
                 .setMessage(name)
                 .setView(padded(input))
-                .setNegativeButton("Huỷ", null)
+                .setCancelable(false)
+                .setNegativeButton("Huỷ", (d, w) -> {
+                    afterLoad = null;
+                    clearInbox(uris); // để tài liệu gửi tới sau vẫn tự mở
+                })
                 .setPositiveButton("Mở", (d, w) -> load(uris, append, title, input.getText().toString())));
     }
 
@@ -502,31 +533,30 @@ public class MainActivity extends AppCompatActivity {
         worker.execute(() -> {
             try {
                 DocLoader.Doc d = DocLoader.load(this, before, uris, title, password);
-                main.post(() -> {
-                    clearInbox(uris);
-                    showDoc(d);
-                    if (!append && range.length() > 0) range.setText("");
-                    refresh();
-                    Next n = afterLoad;
-                    afterLoad = null;
-                    if (n != null) n.run();
+                onLive(a -> {
+                    a.clearInbox(uris);
+                    a.showDoc(d);
+                    if (!append && a.range.length() > 0) a.range.setText("");
+                    a.refresh();
+                    Next n = a.afterLoad;
+                    a.afterLoad = null;
+                    if (n != null) n.run(a);
                 });
             } catch (Exception | OutOfMemoryError e) {
-                main.post(() -> {
-                    if (doc == null) fileInfo.setText("Chưa mở được tài liệu nào.");
-                    else showDoc(doc);
-                    refresh();
-                    afterLoad = null;
-                    clearInboxUnlessLocked(uris, e);
-                    if (e instanceof DocLoader.NeedPassword) askPassword(uris, append, title, e.getMessage(), password != null);
-                    else message("Không mở được file", String.valueOf(e.getMessage()));
+                onLive(a -> {
+                    if (a.doc == null) a.fileInfo.setText("Chưa mở được tài liệu nào.");
+                    else a.showDoc(a.doc);
+                    a.refresh();
+                    if (e instanceof DocLoader.NeedPassword) {
+                        a.askPassword(uris, append, title, e.getMessage(), password != null);
+                        return;
+                    }
+                    a.afterLoad = null;
+                    a.clearInbox(uris);
+                    a.message("Không mở được file", String.valueOf(e.getMessage()));
                 });
             }
         });
-    }
-
-    private void clearInboxUnlessLocked(List<Uri> uris, Throwable e) {
-        if (!(e instanceof DocLoader.NeedPassword)) clearInbox(uris);
     }
 
     private void showDoc(DocLoader.Doc d) {
@@ -749,18 +779,18 @@ public class MainActivity extends AppCompatActivity {
         }
         Job j = queue.get(0);
         j.quiet = true;
-        j.then = () -> {
-            queue.remove(j);
-            refresh();
-            runQueue();
+        j.then = a -> {
+            a.queue.remove(j);
+            a.refresh();
+            a.runQueue();
         };
         start(j);
     }
 
     private void printFronts(Job j, boolean hasBack) {
-        send(j, j.fronts, j.layout.doc.name() + " - mặt trước", () -> {
-            if (hasBack) askFlip(j);
-            else j.done();
+        send(j, j.fronts, j.layout.doc.name() + " - mặt trước", a -> {
+            if (hasBack) a.askFlip(j);
+            else j.done(a);
         });
     }
 
@@ -786,9 +816,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void printBacks(Job j) {
-        send(j, j.backs, j.layout.doc.name() + " - mặt sau", () -> {
-            if (j.test) askNumbers();
-            else j.done();
+        send(j, j.backs, j.layout.doc.name() + " - mặt sau", a -> {
+            if (j.test) a.askNumbers();
+            else j.done(a);
         });
     }
 
@@ -812,9 +842,10 @@ public class MainActivity extends AppCompatActivity {
         SidesAdapter adapter = new SidesAdapter(getCacheDir(), j.layout, title, sides,
                 // Chờ một chút để hệ thống cập nhật trạng thái huỷ.
                 () -> main.postDelayed(() -> {
-                    if (isFinishing() || isDestroyed()) return;
+                    MainActivity a = isDestroyed() ? live : this;
+                    if (a == null || a.isFinishing()) return;
                     if (job[0] == null || job[0].isCancelled()) toast("Đã huỷ in");
-                    else next.run();
+                    else next.run(a);
                 }, 600));
         try {
             job[0] = pm.print(title, adapter, attrs);
@@ -880,18 +911,17 @@ public class MainActivity extends AppCompatActivity {
             }
             boolean sent = id >= 0;
             String failed = error;
-            main.post(() -> {
-                if (isFinishing() || isDestroyed()) return;
+            onLive(a -> {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                wait.dismiss();
+                if (a == this) wait.dismiss();
                 if (failed != null) {
-                    message("Không in trực tiếp được", failed
+                    a.message("Không in trực tiếp được", failed
                             + "\n\nKiểm tra máy in và máy này cùng Wi-Fi. Nếu máy in đã đổi địa chỉ, "
                             + "bấm Kết nối trực tiếp lại.");
                 } else if (sent) {
                     if (!stop.get()) ring();
                     toast("Máy in đã nhận xong");
-                    next.run();
+                    next.run(a);
                 } else {
                     toast("Đã huỷ in");
                 }
@@ -948,15 +978,15 @@ public class MainActivity extends AppCompatActivity {
                 j.layout.doc = new DocLoader.Doc();
                 DocLoader.append(j.layout.doc, PaperMaker.sharpness(getCacheDir()), "Trang thử độ nét");
                 List<PrintPlan.Side> one = PrintPlan.sides(PrintPlan.parseRange("", 1), new int[] {0}, 1, false, false);
-                main.post(() -> sendDirect(j, one, "Thu 600 dpi", () -> show(new MaterialAlertDialogBuilder(this)
+                main.post(() -> sendDirect(j, one, "Thu 600 dpi", a -> a.show(new MaterialAlertDialogBuilder(a)
                         .setTitle("Trang vừa in có ổn không?")
                         .setMessage("Xem chữ có nét không và vạch cuối trang có dài đúng 10 cm không. "
                                 + "Nếu máy không in gì hoặc in sai cỡ, chọn Không ổn.")
                         .setCancelable(false)
                         .setPositiveButton("Ổn, dùng 600 dpi", (d, w) -> {
-                            p.forceDpi = 600;
-                            profiles.save();
-                            showPrinter();
+                            a.profiles.now().forceDpi = 600;
+                            a.profiles.save();
+                            a.showPrinter();
                         })
                         .setNegativeButton("Không ổn", (d, w) -> toast("Giữ mức " + p.dpi + " dpi"))), 600));
             } catch (IOException | RuntimeException e) {
@@ -1087,7 +1117,7 @@ public class MainActivity extends AppCompatActivity {
             b.setPositiveButton("In từ tờ này", (d, w) -> {
                 int k = sheetNumber(input, count);
                 if (k > 0) {
-                    send(j, j.sides.subList((k - 1) * perSheet, j.sides.size()), j.layout.doc.name(), () -> {});
+                    send(j, j.sides.subList((k - 1) * perSheet, j.sides.size()), j.layout.doc.name(), a -> {});
                 }
             });
             b.setNegativeButton("Huỷ", null);
@@ -1344,20 +1374,29 @@ public class MainActivity extends AppCompatActivity {
     private void addScan(List<Uri> found) {
         if (found.isEmpty()) return;
         String title = "Scan " + found.size() + " trang";
-        // Scan nhiều trang thì mở luôn màn hình sắp xếp để sửa.
-        afterLoad = found.size() > 1 ? this::openPages : null;
         if (doc == null || doc.exact) {
-            load(found, false, title, null);
+            openScan(found, false, title);
             return;
         }
+        newScan = found;
         show(new MaterialAlertDialogBuilder(this)
                 .setTitle(title)
                 .setMessage("Ghép vào sau tài liệu đang mở, hay mở riêng?")
-                .setPositiveButton("Ghép vào sau", (d, w) -> load(found, true, title, null))
-                .setNegativeButton("Mở riêng", (d, w) -> load(found, false, title, null)));
+                .setCancelable(false) // chạm ra ngoài không làm mất bản scan
+                .setPositiveButton("Ghép vào sau", (d, w) -> openScan(found, true, title))
+                .setNegativeButton("Mở riêng", (d, w) -> openScan(found, false, title))
+                .setNeutralButton("Bỏ bản scan", (d, w) -> newScan = null));
+    }
+
+    /** Scan nhiều trang thì mở luôn màn hình sắp xếp để sửa. */
+    private void openScan(List<Uri> found, boolean append, String title) {
+        newScan = null;
+        afterLoad = found.size() > 1 ? MainActivity::openPages : null;
+        load(found, append, title, null);
     }
 
     private void scanGlass(ArrayList<Uri> pages) {
+        glassPages = null;
         Profiles.Printer p = profiles.now();
         List<String> tries = new ArrayList<>();
         if (!p.scanUrl.isEmpty()) {
@@ -1397,33 +1436,43 @@ public class MainActivity extends AppCompatActivity {
                 error = String.valueOf(e.getMessage());
             }
             String failed = error;
-            main.post(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                wait.dismiss();
+            onLive(a -> {
+                if (a == this) wait.dismiss();
+                a.profiles.now().scanUrl = failed == null ? p.scanUrl : "";
+                a.profiles.save();
                 if (failed == null) {
-                    profiles.save();
-                    if (copySides > 0) {
-                        askNextCopy(pages);
-                        return;
-                    }
-                    show(new MaterialAlertDialogBuilder(this)
-                            .setTitle("Đã scan " + pages.size() + " trang")
-                            .setCancelable(false)
-                            .setPositiveButton("Xong", (d, w) -> addScan(pages))
-                            .setNegativeButton("Scan trang nữa", (d, w) -> scanGlass(pages)));
-                } else {
-                    p.scanUrl = "";
-                    MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this)
-                            .setTitle("Không scan được")
-                            .setMessage(failed)
-                            .setPositiveButton("Tìm máy scan", (d, w) ->
-                                    findDevices(true, url -> scanGlass(pages, Collections.singletonList(url))))
-                            .setNegativeButton("Đóng", null);
-                    if (!pages.isEmpty()) b.setNeutralButton("Dùng " + pages.size() + " trang đã có", (d, w) -> addScan(pages));
-                    show(b);
+                    a.askAfterGlass(pages);
+                    return;
                 }
+                MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(a)
+                        .setTitle("Không scan được")
+                        .setMessage(failed)
+                        .setCancelable(pages.isEmpty())
+                        .setPositiveButton("Tìm máy scan", (d, w) ->
+                                a.findDevices(true, url -> a.scanGlass(pages, Collections.singletonList(url))))
+                        .setNegativeButton(pages.isEmpty() ? "Đóng" : "Bỏ hết", null);
+                if (!pages.isEmpty()) {
+                    b.setNeutralButton("Dùng " + pages.size() + " trang đã có", (d, w) -> a.askAfterGlass(pages));
+                }
+                a.show(b);
             });
         });
+    }
+
+    private void askAfterGlass(ArrayList<Uri> pages) {
+        glassPages = pages;
+        if (copySides > 0) {
+            askNextCopy(pages);
+            return;
+        }
+        show(new MaterialAlertDialogBuilder(this)
+                .setTitle("Đã scan " + pages.size() + " trang")
+                .setCancelable(false)
+                .setPositiveButton("Xong", (d, w) -> {
+                    glassPages = null;
+                    addScan(pages);
+                })
+                .setNegativeButton("Scan trang nữa", (d, w) -> scanGlass(pages)));
     }
 
     // ---- Photo ----
@@ -1455,6 +1504,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void printCopy(List<Uri> pages) {
+        glassPages = null;
         toast("Đang chuẩn bị bản photo…");
         worker.execute(() -> {
             List<Uri> clean = new ArrayList<>();
@@ -1465,17 +1515,17 @@ public class MainActivity extends AppCompatActivity {
                     clean.add(u); // không làm sáng được thì in ảnh gốc
                 }
             }
-            main.post(() -> {
-                if (copySides == 1) mode.check(R.id.modeSingle);
-                else if (is(R.id.modeSingle)) mode.check(R.id.modeManual);
-                nup.check(R.id.nup1);
-                paper.check(R.id.paperA4);
-                afterLoad = () -> {
-                    doc.exact = true; // bản photo phải bằng cỡ bản gốc
-                    refresh();
-                    startPrint(false);
+            onLive(a -> {
+                if (a.copySides == 1) a.mode.check(R.id.modeSingle);
+                else if (a.is(R.id.modeSingle)) a.mode.check(R.id.modeManual);
+                a.nup.check(R.id.nup1);
+                a.paper.check(R.id.paperA4);
+                a.afterLoad = b -> {
+                    b.doc.exact = true; // bản photo phải bằng cỡ bản gốc
+                    b.refresh();
+                    b.startPrint(false);
                 };
-                load(clean, false, "Photo " + clean.size() + " trang", null);
+                a.load(clean, false, "Photo " + clean.size() + " trang", null);
             });
         });
     }

@@ -275,6 +275,32 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
         render(l, PrintPlan.sides(all(l), l.doc.starts(), 2, true, true));
     }
 
+    /** Huỷ ô mật khẩu xong, tài liệu in sang từ app khác vẫn phải tự mở. */
+    @Test
+    public void cancelledPasswordDoesNotBlockInbox() throws Exception {
+        PDFBoxResourceLoader.init(c);
+        File box = TmcPrintService.inbox(c);
+        for (File f : box.listFiles()) f.delete();
+        try (PDDocument d = new PDDocument()) {
+            d.addPage(new PDPage());
+            StandardProtectionPolicy p = new StandardProtectionPolicy("chu", "bimat", new AccessPermission());
+            p.setEncryptionKeyLength(128);
+            d.protect(p);
+            d.save(new File(box, "khoa.pdf"));
+        }
+        UiAutomation ui = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        try (ActivityScenario<MainActivity> s = ActivityScenario.launch(new Intent(c, MainActivity.class))) {
+            tap(ui, "button2", null);
+            Thread.sleep(1500);
+            assertEquals(0, box.listFiles().length);
+            java.nio.file.Files.copy(pdf(3, 595, 842, Color.WHITE).toPath(), new File(box, "sau.pdf").toPath());
+            s.moveToState(androidx.lifecycle.Lifecycle.State.STARTED);
+            s.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+            Thread.sleep(3000);
+            s.onActivity(a -> assertEquals("sau.pdf", text(a, R.id.fileName)));
+        }
+    }
+
     @Test
     public void opensLockedPdf() throws Exception {
         PDFBoxResourceLoader.init(c);
@@ -436,6 +462,12 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
         assertTrue("muc do phai con", InkFilter.luma(blue.getPixel(200, 302)) < 140);
         light(PageTools.eraseInk(item, true, true, c.getCacheDir()).render(1, 0), 200, 302);
 
+        // Trang A3 xoá nét bút xong vẫn phải là A3.
+        double[] a3 = PageTools.eraseInk(PageItem.whole(pdf(1, 842, 1191, Color.WHITE), 0, "A3"), true, true,
+                c.getCacheDir()).size();
+        assertEquals(842, a3[0], 1);
+        assertEquals(1191, a3[1], 1);
+
         Notebook.save(c, new java.util.ArrayList<>());
         File text = turnedText();
         for (int i = 0; i < 4; i++) {
@@ -529,6 +561,8 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
             Thread.sleep(3000);
             s.onActivity(a -> assertEquals("2 trang, dùng 1 tờ giấy. In đúng kích thước thật.", text(a, R.id.summary)));
             tap(ui, "button1", null);        // xác nhận in mặt trước
+            Thread.sleep(1000);
+            s.recreate();                    // như lúc máy tự đổi sáng/tối giữa chừng
             Thread.sleep(20000);
             assertTrue("chua nhac lat giay", windowsHave(ui, "Lật giấy"));
             tap(ui, "button1", null);

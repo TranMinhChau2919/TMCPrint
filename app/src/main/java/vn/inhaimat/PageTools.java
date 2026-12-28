@@ -76,17 +76,17 @@ final class PageTools {
             Log.w("TMCPrint", "Không ghép giữ chữ gốc được, chuyển sang ảnh", e);
             try (OutputStream o = new BufferedOutputStream(new FileOutputStream(f))) {
                 JpegPdfWriter w = new JpegPdfWriter(o);
-                for (PageItem p : items) image(w, p.render(300 / 72.0, 0), 300);
+                for (PageItem p : items) image(w, p.render(300 / 72.0, 0), p.size());
                 w.finish();
             }
         }
         return f;
     }
 
-    private static void image(JpegPdfWriter w, Bitmap b, double dpi) throws IOException {
+    private static void image(JpegPdfWriter w, Bitmap b, double[] size) throws IOException {
         ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
         b.compress(Bitmap.CompressFormat.JPEG, 92, jpeg);
-        double pw = b.getWidth() * 72 / dpi, ph = b.getHeight() * 72 / dpi;
+        double pw = size[0], ph = size[1]; // khổ lớn có thể được vẽ dưới 300 dpi
         w.beginPage(pw, ph);
         w.addImage(jpeg.toByteArray(), b.getWidth(), b.getHeight(), 0, 0, pw, ph);
         w.endPage();
@@ -144,7 +144,7 @@ final class PageTools {
         File f = File.createTempFile("doc", ".pdf", dir);
         try (OutputStream o = new BufferedOutputStream(new FileOutputStream(f))) {
             JpegPdfWriter j = new JpegPdfWriter(o);
-            image(j, b, 300);
+            image(j, b, p.size());
             j.finish();
         }
         return PageItem.whole(f, 0, p.name);
@@ -165,7 +165,7 @@ final class PageTools {
         File f = File.createTempFile("doc", ".pdf", dir);
         try (OutputStream o = new BufferedOutputStream(new FileOutputStream(f))) {
             JpegPdfWriter j = new JpegPdfWriter(o);
-            image(j, p.render(300 / 72.0, 0), 300);
+            image(j, p.render(300 / 72.0, 0), p.size());
             j.finish();
         }
         return f;

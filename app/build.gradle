@@ -7,8 +7,8 @@ android {
         applicationId 'vn.inhaimat'
         minSdk 28
         targetSdk 34
-        versionCode 7
-        versionName '1.6'
+        versionCode 8
+        versionName '1.7'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     // Có khoá trong GitHub Secrets thì ký bằng khoá đó để cài đè được bản cũ.
@@ -23,7 +23,12 @@ android {
                 keyPassword System.getenv('KEYSTORE_PASSWORD')
             }
         }
-        buildTypes { debug { signingConfig signingConfigs.fixed } }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig keystore ? signingConfigs.fixed : signingConfigs.debug
+        }
     }
     packaging { resources { excludes += ['META-INF/versions/9/OSGI-INF/MANIFEST.MF'] } }
     compileOptions {

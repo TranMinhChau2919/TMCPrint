@@ -6,8 +6,8 @@ App Android in 2 mặt cho cả máy in không có duplex.
 
 **Android Studio:** mở thư mục này, chờ sync, bấm Run.
 
-**Dòng lệnh** (JDK 17 và Android SDK): `./gradlew assembleDebug`
-APK nằm ở `app/build/outputs/apk/debug/app-debug.apk`.
+**Dòng lệnh** (JDK 17 và Android SDK): `./gradlew assembleRelease`
+APK nằm ở `app/build/outputs/apk/release/app-release.apk`.
 
 Cần Android 9 trở lên.
 

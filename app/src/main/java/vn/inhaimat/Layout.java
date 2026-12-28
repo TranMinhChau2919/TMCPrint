@@ -1,7 +1,7 @@
 package vn.inhaimat;
 
 /** Mọi tuỳ chọn trình bày, chốt lại lúc bấm In hoặc Lưu. */
-final class Layout {
+final class Layout implements Cloneable {
     DocLoader.Doc doc;
     double W = 595.276, H = 841.89; // khổ giấy, point
     String media = "iso_a4_210x297mm";
@@ -14,6 +14,14 @@ final class Layout {
     boolean gray;
     boolean saveInk;
     float[][] crop; // null: không cắt lề
+
+    Layout copy() {
+        try {
+            return (Layout) clone();
+        } catch (CloneNotSupportedException e) {
+            throw new AssertionError(e);
+        }
+    }
 
     void a5() {
         W = 419.528;

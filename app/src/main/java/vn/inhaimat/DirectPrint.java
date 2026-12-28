@@ -26,7 +26,7 @@ final class DirectPrint {
 
     /** forceDpi = 0: theo máy in. Trả về số hiệu lệnh in, -1 nếu bị huỷ trước khi gửi. */
     static int print(String url, Layout l, List<PrintPlan.Side> sides, int duplex, int copies, int forceDpi, String title,
-                         File tempDir,                         BooleanSupplier cancelled, IntConsumer progress) throws IOException {
+                         File tempDir, BooleanSupplier cancelled, IntConsumer progress) throws IOException {
         Ipp.Caps caps = Ipp.query(url);
         if (forceDpi > 0) caps.dpi = forceDpi;
         String sidesName = duplex == 1 ? "one-sided" : duplex == 2 ? "two-sided-short-edge" : "two-sided-long-edge";
@@ -36,7 +36,9 @@ final class DirectPrint {
         File f = File.createTempFile("raster", ".tmp", tempDir);
         try {
             if (!raster(l, sides, duplex, copies, caps, f, cancelled, progress)) return -1;
-            return Ipp.print(url, caps, title, sidesName, l.media, f);
+            return Ipp.print(url, caps, title, sidesName, l.media, f, cancelled);
+        } catch (Ipp.Cancelled e) {
+            return -1;
         } finally {
             f.delete();
         }

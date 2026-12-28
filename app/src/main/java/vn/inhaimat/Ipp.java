@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -30,6 +31,8 @@ final class Ipp {
             this.status = status;
         }
     }
+
+    static final class Cancelled extends IOException {}
 
     /** Những gì máy in khai báo, chỉ phần app cần. */
     static final class Caps {
@@ -47,7 +50,7 @@ final class Ipp {
         head(d, 0x000B, url);
         attr(d, 0x44, "requested-attributes", "all");
         d.writeByte(3);
-        return caps(post(url, b.toByteArray(), null));
+        return caps(post(url, b.toByteArray(), null, () -> false));
     }
 
     static Caps caps(Map<String, List<String>> a) throws IOException {
@@ -93,7 +96,8 @@ final class Ipp {
     }
 
     /** Trả về số hiệu lệnh in, 0 nếu máy không cho biết. */
-    static int print(String url, Caps c, String title, String sides, String media, File data) throws IOException {
+    static int print(String url, Caps c, String title, String sides, String media, File data,
+                     BooleanSupplier cancelled) throws IOException {
         ByteArrayOutputStream b = new ByteArrayOutputStream();
         DataOutputStream d = new DataOutputStream(b);
         head(d, 0x0002, url);
@@ -113,7 +117,7 @@ final class Ipp {
             d.writeByte(3); // dpi
         }
         d.writeByte(3);
-        List<String> id = get(post(url, b.toByteArray(), data), "job-id");
+        List<String> id = get(post(url, b.toByteArray(), data, cancelled), "job-id");
         return id.isEmpty() ? 0 : Integer.parseInt(id.get(0));
     }
 
@@ -126,7 +130,7 @@ final class Ipp {
         attr(d, 0x42, "requesting-user-name", "TMCPrint");
         d.writeByte(3);
         try {
-            List<String> s = get(post(url, b.toByteArray(), null), "job-state");
+            List<String> s = get(post(url, b.toByteArray(), null, () -> false), "job-state");
             int state = s.isEmpty() ? 9 : Integer.parseInt(s.get(0));
             if (state == 7 || state == 8) throw new Refused(0, "Máy in đã huỷ lệnh này");
             return state >= 9;
@@ -143,7 +147,7 @@ final class Ipp {
         head(d, 0x000B, url);
         attr(d, 0x44, "requested-attributes", "printer-state-reasons");
         d.writeByte(3);
-        return explain(String.join(" ", get(post(url, b.toByteArray(), null), "printer-state-reasons")));
+        return explain(String.join(" ", get(post(url, b.toByteArray(), null, () -> false), "printer-state-reasons")));
     }
 
     static String explain(String r) {
@@ -189,11 +193,13 @@ final class Ipp {
         d.writeInt(value);
     }
 
-    private static Map<String, List<String>> post(String url, byte[] request, File data) throws IOException {
+    private static Map<String, List<String>> post(String url, byte[] request, File data,
+                                                  BooleanSupplier cancelled) throws IOException {
         HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
         try {
             h.setConnectTimeout(8000);
-            h.setReadTimeout(120000);
+            // Máy hết giấy có thể giữ lệnh in rất lâu mới trả lời.
+            h.setReadTimeout(data == null ? 15000 : 900000);
             h.setRequestMethod("POST");
             h.setDoOutput(true);
             h.setUseCaches(false);
@@ -202,7 +208,22 @@ final class Ipp {
             h.setFixedLengthStreamingMode(request.length + (data == null ? 0 : data.length()));
             try (OutputStream o = h.getOutputStream()) {
                 o.write(request);
-                if (data != null) Files.copy(data.toPath(), o);
+                if (data != null) {
+                    try (InputStream in = Files.newInputStream(data.toPath())) {
+                        byte[] buf = new byte[32768];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            if (cancelled.getAsBoolean()) {
+                                h.disconnect();
+                                throw new Cancelled();
+                            }
+                            o.write(buf, 0, n);
+                        }
+                    }
+                }
+            } catch (IOException e) {
+                if (cancelled.getAsBoolean()) throw new Cancelled();
+                throw e;
             }
             if (h.getResponseCode() != 200) throw new IOException("Máy in trả lời HTTP " + h.getResponseCode());
             try (InputStream in = h.getInputStream()) {

@@ -79,7 +79,7 @@ public class TmcPrintService extends PrintService {
 
     /** Android có thể chặn tự mở app, nên kèm một thông báo để bấm. */
     private void open(String name) {
-        Intent i = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent i = OpenActivity.main(this);
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("jobs", "Tài liệu chờ in", NotificationManager.IMPORTANCE_HIGH));
         nm.notify(1, new NotificationCompat.Builder(this, "jobs")

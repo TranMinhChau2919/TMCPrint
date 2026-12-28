@@ -33,7 +33,7 @@ final class SidesAdapter extends PrintDocumentAdapter {
 
     SidesAdapter(File tempDir, Layout layout, String title, List<PrintPlan.Side> sides, Runnable onDone) {
         this.tempDir = tempDir;
-        this.layout = layout;
+        this.layout = layout.copy(); // khổ giấy chọn trong hộp thoại in chỉ dùng cho lượt này
         this.title = title;
         this.sides = sides;
         this.onDone = onDone;

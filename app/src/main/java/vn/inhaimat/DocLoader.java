@@ -165,7 +165,7 @@ final class DocLoader {
             part.file = f;
             part.name = name;
             part.pageCount = r.getPageCount();
-            if (part.pageCount == 0) throw new IOException(name + " không có trang nào");
+            if (part.pageCount == 0) throw new IOException("0 trang");
             if (d.parts.isEmpty()) {
                 try (PdfRenderer.Page p = r.openPage(0)) {
                     d.landscape = p.getWidth() > p.getHeight();
@@ -179,6 +179,8 @@ final class DocLoader {
             d.add(part);
         } catch (SecurityException e) {
             throw new NeedPassword(name);
+        } catch (IOException e) {
+            throw new IOException(name + " bị hỏng, trống hoặc không phải PDF, ảnh", e);
         }
     }
 

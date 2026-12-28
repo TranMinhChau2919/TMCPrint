@@ -150,7 +150,7 @@ public class MainActivity extends AppCompatActivity {
     /** Nhận màn hình đang mở, vì đổi sáng/tối giữa chừng sẽ tạo lại màn hình. */
     private interface Next { void run(MainActivity a); }
 
-    private static MainActivity live;
+    static MainActivity live;
 
     /** Chạy trên màn hình đang mở, kể cả khi màn hình lúc bắt đầu đã bị thay. */
     private void onLive(Next n) {
@@ -176,6 +176,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        boolean first = live == null;
         live = this;
         int surface = MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurface, 0);
         getWindow().setStatusBarColor(surface);
@@ -291,13 +292,19 @@ public class MainActivity extends AppCompatActivity {
         }
 
         if (state == null) {
-            File[] old = getCacheDir().listFiles((d, n) -> n.endsWith(".pdf"));
-            if (old != null) for (File f : old) f.delete();
-            File[] scans = CaptureActivity.dir(this).listFiles();
-            if (scans != null) for (File f : scans) f.delete();
+            if (first) {
+                sweep(getCacheDir());
+                sweep(CaptureActivity.dir(this));
+            }
             handleIntent(getIntent());
             checkUpdate(false);
         }
+    }
+
+    /** Xoá file tạm của lần chạy trước, kể cả file sót lại khi app bị tắt giữa chừng. */
+    private static void sweep(File dir) {
+        File[] all = dir.listFiles();
+        if (all != null) for (File f : all) if (f.isFile()) f.delete();
     }
 
     @Override
@@ -420,8 +427,15 @@ public class MainActivity extends AppCompatActivity {
     @SuppressWarnings("deprecation")
     private void handleIntent(Intent i) {
         if (i == null || i.getAction() == null) return;
+        // Mở lại từ danh sách app gần đây: Android đưa lại yêu cầu cũ, lúc này không còn quyền đọc file.
+        if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
         List<Uri> uris = new ArrayList<>();
         switch (i.getAction()) {
+            case Intent.ACTION_MAIN: // chuyển từ OpenActivity
+                if (i.hasExtra(OpenActivity.OPEN) && i.getClipData() != null) {
+                    for (int k = 0; k < i.getClipData().getItemCount(); k++) uris.add(i.getClipData().getItemAt(k).getUri());
+                }
+                break;
             case Intent.ACTION_VIEW:
                 if (i.getData() != null) uris.add(i.getData());
                 break;
@@ -444,6 +458,7 @@ public class MainActivity extends AppCompatActivity {
         File[] in = TmcPrintService.inbox(this).listFiles((d, n) -> n.endsWith(".pdf"));
         if (takingInbox || in == null || in.length == 0) return;
         takingInbox = true;
+        getSystemService(android.app.NotificationManager.class).cancel(1);
         Arrays.sort(in, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
         List<Uri> uris = new ArrayList<>();
         for (File f : in) uris.add(Uri.fromFile(f));
@@ -465,14 +480,14 @@ public class MainActivity extends AppCompatActivity {
                 DocLoader.Doc d = new DocLoader.Doc();
                 DocLoader.append(d, pdf, name);
                 d.exact = true;
-                main.post(() -> {
-                    nup.check(R.id.nup1);
-                    range.setText("");
-                    showDoc(d);
-                    refresh();
+                onLive(a -> {
+                    a.nup.check(R.id.nup1);
+                    a.range.setText("");
+                    a.showDoc(d);
+                    a.refresh();
                 });
             } catch (IOException | RuntimeException e) {
-                main.post(() -> message("Không tạo được trang", String.valueOf(e.getMessage())));
+                onLive(a -> a.message("Không tạo được trang", String.valueOf(e.getMessage())));
             }
         });
     }
@@ -498,13 +513,13 @@ public class MainActivity extends AppCompatActivity {
                 DocLoader.Doc d = new DocLoader.Doc();
                 for (int i = 0; i < files.length; i++) DocLoader.append(d, new File(files[i]), names[i]);
                 d.exact = exact;
-                main.post(() -> {
-                    range.setText("");
-                    showDoc(d);
-                    refresh();
+                onLive(a -> {
+                    a.range.setText("");
+                    a.showDoc(d);
+                    a.refresh();
                 });
             } catch (IOException | RuntimeException | OutOfMemoryError e) {
-                main.post(() -> message("Không mở được tài liệu", String.valueOf(e.getMessage())));
+                onLive(a -> a.message("Không mở được tài liệu", String.valueOf(e.getMessage())));
             }
         });
     }
@@ -806,6 +821,7 @@ public class MainActivity extends AppCompatActivity {
                 .setCancelable(false)
                 .setPositiveButton("In mặt sau", (d, w) -> {
                     waitingFlip = null;
+                    j.quiet = true; // đã bấm In, khỏi hỏi lại
                     printBacks(j);
                 })
                 .setNeutralButton("In lại mặt trước", (d, w) -> {
@@ -844,7 +860,7 @@ public class MainActivity extends AppCompatActivity {
                 () -> main.postDelayed(() -> {
                     MainActivity a = isDestroyed() ? live : this;
                     if (a == null || a.isFinishing()) return;
-                    if (job[0] == null || job[0].isCancelled()) toast("Đã huỷ in");
+                    if (job[0] == null || job[0].isCancelled()) a.cancelled(j, sides);
                     else next.run(a);
                 }, 600));
         try {
@@ -915,18 +931,30 @@ public class MainActivity extends AppCompatActivity {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 if (a == this) wait.dismiss();
                 if (failed != null) {
-                    a.message("Không in trực tiếp được", failed
-                            + "\n\nKiểm tra máy in và máy này cùng Wi-Fi. Nếu máy in đã đổi địa chỉ, "
-                            + "bấm Kết nối trực tiếp lại.");
+                    a.show(new MaterialAlertDialogBuilder(a)
+                            .setTitle("Không in trực tiếp được")
+                            .setMessage(failed + "\n\nKiểm tra máy in và máy này cùng Wi-Fi. Nếu máy in đã đổi địa chỉ, "
+                                    + "bấm Kết nối trực tiếp lại. Trước khi thử lại, xem máy in có đang in dở không.")
+                            .setCancelable(false)
+                            .setPositiveButton("Thử lại", (d, w) -> a.sendDirect(j, sides, title, next, forceDpi))
+                            .setNegativeButton("Đóng", (d, w) -> {
+                                if (sides == j.backs && !j.test) a.askFlip(j);
+                            }));
                 } else if (sent) {
                     if (!stop.get()) ring();
                     toast("Máy in đã nhận xong");
                     next.run(a);
                 } else {
-                    toast("Đã huỷ in");
+                    a.cancelled(j, sides);
                 }
             });
         });
+    }
+
+    /** Huỷ ở lượt mặt sau thì mặt trước đã in rồi, nên quay lại bước lật giấy. */
+    private void cancelled(Job j, List<PrintPlan.Side> sides) {
+        toast("Đã huỷ in");
+        if (sides == j.backs && !j.test) askFlip(j);
     }
 
     private void watch(String url, int id, AtomicBoolean stop, AlertDialog wait) throws IOException, InterruptedException {
@@ -1039,25 +1067,26 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void connect(String url) {
-        Profiles.Printer p = profiles.now();
         directInfo.setText("Đang hỏi máy in…");
         worker.execute(() -> {
             try {
                 Ipp.Caps caps = Ipp.query(url);
-                main.post(() -> {
+                onLive(a -> {
+                    Profiles.Printer p = a.profiles.now();
                     p.url = url;
                     p.model = caps.name;
                     p.dpi = caps.dpi;
                     p.forceDpi = 0;
                     p.direct = true;
-                    profiles.save();
-                    showPrinter();
+                    a.profiles.save();
+                    a.showPrinter();
+                    a.refresh();
                     toast("Đã kết nối " + caps.name);
                 });
             } catch (Exception e) {
-                main.post(() -> {
-                    showPrinter();
-                    message("Không kết nối được", String.valueOf(e.getMessage()));
+                onLive(a -> {
+                    a.showPrinter();
+                    a.message("Không kết nối được", String.valueOf(e.getMessage()));
                 });
             }
         });
@@ -1071,6 +1100,8 @@ public class MainActivity extends AppCompatActivity {
         if (j == null) return;
         int perSheet = is(R.id.modeSingle) ? 1 : 2;
         int count = sheets(j);
+        String one = j.copies > 1 ? " Chỉ in cho 1 bản." : "";
+        j.copies = 1;
 
         EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -1096,7 +1127,7 @@ public class MainActivity extends AppCompatActivity {
                 .setView(padded(input, info));
         if (is(R.id.modeManual)) {
             b.setMessage("Giữ nguyên các cài đặt như lúc in. Nếu một tờ bị hỏng ở lượt mặt sau, "
-                    + "in lại riêng tờ đó trước rồi mới in tiếp mặt sau từ tờ kế.");
+                    + "in lại riêng tờ đó trước rồi mới in tiếp mặt sau từ tờ kế." + one);
             b.setPositiveButton("Mặt trước từ tờ này", (d, w) -> {
                 int k = sheetNumber(input, count);
                 // Mặt sau vẫn in đủ cả chồng.
@@ -1209,12 +1240,12 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             String failed = error;
-            main.post(() -> {
-                saving = false;
-                save.setText("Lưu PDF");
+            onLive(a -> {
+                a.saving = false;
+                a.save.setText("Lưu PDF");
                 if (failed == null) toast("Đã lưu PDF");
-                else message("Không lưu được PDF", failed);
-                if (!isDestroyed()) refresh();
+                else a.message("Không lưu được PDF", failed);
+                a.refresh();
             });
         });
     }

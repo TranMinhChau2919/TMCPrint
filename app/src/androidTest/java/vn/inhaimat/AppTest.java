@@ -275,6 +275,68 @@ boolean two = port == 8632; // 2 mặt x 2 bản cũng là 4 trang
         render(l, PrintPlan.sides(all(l), l.doc.starts(), 2, true, true));
     }
 
+    /** Đang sắp xếp trang, về màn hình chính rồi bấm lại icon: phải còn nguyên màn hình đó. */
+    @Test
+    public void iconKeepsWork() throws Exception {
+        UiAutomation ui = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        for (File f : TmcPrintService.inbox(c).listFiles()) f.delete();
+        java.nio.file.Files.copy(pdf(3, 595, 842, Color.WHITE).toPath(),
+                new File(TmcPrintService.inbox(c), "viec.pdf").toPath());
+        Intent icon = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClass(c, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        c.startActivity(icon);
+        Thread.sleep(4000);
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            assertEquals("viec.pdf", text(MainActivity.live, R.id.fileName));
+            MainActivity.live.findViewById(R.id.pages).performClick();
+        });
+        Thread.sleep(2000);
+        assertTrue(windowsHave(ui, "Chạm để chọn"));
+        ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+        Thread.sleep(2000);
+        assertTrue(!windowsHave(ui, "Chạm để chọn"));
+        c.startActivity(new Intent(icon));
+        Thread.sleep(2500);
+        assertTrue("mat man hinh dang lam", windowsHave(ui, "Chạm để chọn"));
+
+        // Mở file từ app khác: vẫn chỉ một màn hình chính, hiện đúng file mới.
+        MainActivity before = MainActivity.live;
+        File shared = File.createTempFile("chiase", ".jpg", CaptureActivity.dir(c));
+        Bitmap b = Bitmap.createBitmap(300, 400, Bitmap.Config.ARGB_8888);
+        try (OutputStream o = new FileOutputStream(shared)) {
+            b.compress(Bitmap.CompressFormat.JPEG, 90, o);
+        }
+        Uri u = androidx.core.content.FileProvider.getUriForFile(c, c.getPackageName() + ".files", shared);
+        c.startActivity(new Intent(Intent.ACTION_SEND).setClass(c, OpenActivity.class).setType("image/jpeg")
+                .putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        Thread.sleep(4000);
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            assertTrue("tao them man hinh chinh", before == MainActivity.live);
+            assertEquals(shared.getName(), text(MainActivity.live, R.id.fileName));
+            MainActivity.live.finish();
+        });
+        Thread.sleep(1500);
+    }
+
+    /** Huỷ khi đang gửi thì dừng, file hỏng thì báo bằng tiếng Việt. */
+    @Test
+    public void cancelsWhileSendingAndExplainsBadFiles() throws Exception {
+        Layout l = layout(pdf(1, 595, 842, Color.WHITE));
+        List<PrintPlan.Side> s = PrintPlan.sides(all(l), l.doc.starts(), 1, true, false);
+        int[] asked = new int[1];
+        boolean[] ready = new boolean[1];
+        assertEquals(-1, DirectPrint.print("http://10.0.2.2:8635/ipp/print", l, s, 1, 1, 0, "Huy", c.getCacheDir(),
+                () -> ready[0] && asked[0]++ > 0, n -> ready[0] = true));
+        File bad = File.createTempFile("hong", ".pdf", c.getFilesDir());
+        java.nio.file.Files.write(bad.toPath(), "khong phai pdf".getBytes());
+        try {
+            DocLoader.load(c, null, Collections.singletonList(Uri.fromFile(bad)), null, null);
+            fail("phai bao loi");
+        } catch (java.io.IOException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("không phải PDF"));
+        }
+    }
+
     /** Huỷ ô mật khẩu xong, tài liệu in sang từ app khác vẫn phải tự mở. */
     @Test
     public void cancelledPasswordDoesNotBlockInbox() throws Exception {
